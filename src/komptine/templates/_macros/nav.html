@@ -48,12 +48,13 @@
   {% endif %}
 
   {# ── Reports & Taxes ─────────────────── #}
+  {% if is_superuser or is_fiscaliste or not sole_proprietor %}
   <div class="nav-group">
     <div class="nav-group-title">{{ _("Reports & taxes") }}</div>
     {% if is_superuser or is_fiscaliste %}
     <a href="/dashboard/pnl?year={{ year }}"
        class="nav-item {% if active in ('pnl', 'pnl-entity', 'balance-sheet') %}is-active{% endif %}">
-      <span>{{ _("Annual accounts") }}</span>
+      <span>{{ _("Financial statements") if sole_proprietor else _("Annual accounts") }}</span>
     </a>
     {% endif %}
     {% if is_superuser %}
@@ -61,17 +62,24 @@
        class="nav-item {% if active in ('vat', 'vat-detail') %}is-active{% endif %}">
       <span>{{ _("VAT") }}</span>
     </a>
+    {% if sole_proprietor %}
+    <a href="/dashboard/vehicles?year={{ year }}"
+       class="nav-item {% if active == 'vehicles' %}is-active{% endif %}">
+      <span>{{ _("Vehicles") }}</span>
+    </a>
+    {% else %}
     <a href="/dashboard/biztax?year={{ year }}"
        class="nav-item {% if active in ('biztax', 'biztax-fill-sheet', 'enrolled-tax', 'vehicles', 'form-275u', 'form-275f') %}is-active{% endif %}">
       <span>{{ _("Corporate tax") }}</span>
     </a>
-    {% elif not is_fiscaliste %}
+    {% endif %}
+    {% elif not is_fiscaliste and not sole_proprietor %}
     <a href="/dashboard/form-275u?year={{ year }}"
        class="nav-item {% if active in ('form-275u', 'form-275f') %}is-active{% endif %}">
       <span>{{ _("Tax forms") }}</span>
     </a>
     {% endif %}
-    {% if not is_fiscaliste %}
+    {% if not is_fiscaliste and not sole_proprietor %}
     <a href="/dashboard/tax-advice?year={{ year }}"
        class="nav-item {% if active == 'tax-advice' %}is-active{% endif %}">
       <span>{{ _("Tax advice") }}</span>
@@ -88,6 +96,7 @@
     </a>
     {% endif %}
   </div>
+  {% endif %}
 
   {% if not is_fiscaliste %}
   {# ── Accounting & Tools (collapsible) ── #}

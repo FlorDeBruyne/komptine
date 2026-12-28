@@ -4,6 +4,11 @@
 available as comparatives for this year's annual accounts; the fixed-asset register matches the
 balance sheet.
 
+For **PP**, skip BNB documents and comparatives. For the first year, use the business
+start date in the command below. Otherwise carry over the previous books or load the
+[opening balance](#opening-balance) from the accountant's closing trial balance and
+reconcile the asset register.
+
 ## First financial year
 
 A company in its first financial year has no previous year: no filed accounts, no comparatives,

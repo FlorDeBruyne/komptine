@@ -39,6 +39,7 @@ uv run komptine setup <slug> --company-name "<Legal name> SRL" --vat-number BE01
   (SA/NV). An SNC/VOF or SComm/CommV is given **by its name** (`--legal-form SComm`,
   `--legal-form VOF`): komptine keeps it on the model without capital and records the form, which
   is what lets its year end without a deposit (step 07). Any form may be named (`SRL`, `NV`…).
+  For a sole proprietor use [`PP`](#sole-proprietors).
 - `--vat-number` and/or `--enterprise-number` (a company that is not VAT-registered gives only the
   enterprise number). komptine checks the modulo-97 key and that both name the same company.
 - Give `--vat-regime` with a VAT number. The periodic regimes are `quarterly`, `monthly`
@@ -80,6 +81,27 @@ A company already on a shared Turso database keeps its `<slug>.env` at the repos
 (see [`DEPLOYMENT.md`](../../DEPLOYMENT.md)). `setup` refuses that slug, and `compta <slug>` refuses
 to run while both a `<slug>.env` and a workspace of that slug exist.
 
+## Sole proprietors
+
+For a Belgian sole proprietor (*personne physique*, *eenmanszaak*), use the registered
+name and enterprise number. For example, without a VAT number, run
+
+```bash
+uv run komptine setup exemple --company-name "Jean Exemple" --legal-form PP --enterprise-number 0123456749
+```
+
+`EI`, `eenmanszaak` and `sole-proprietor` also select `pp`. For a VAT registration, supply
+`--vat-number` and the actual `--vat-regime` as above. Record contact details as usual.
+Skip BNB identity, `bnb status`, the partnership no-deposit decision and corporate tax.
+The bundled chart adds account `109` for [owner movements](05-match-and-book.md#owner-movements).
+
+To correct a mistaken form in open books, first withdraw any partnership no-deposit
+decision with `bnb clear-no-deposit --year <year> --reason "<why>" --username agent`.
+Then use `company set --legal-form PP --username agent` and `accounts seed` in the workspace.
+Review existing postings, especially any earlier use of `489`. Nothing is relabelled or
+transferred automatically. A closed year, a protected filing or imported comparatives can
+prevent a change. If the owner incorporates, create a **new workspace** for the company.
+
 ## Record the company's identity
 
 - **Legal name**: exactly as registered in the Crossroads Bank for Enterprises (public search:
@@ -88,7 +110,7 @@ to run while both a `<slug>.env` and a workspace of that slug exist.
 - **Watch out** when the company is named after a person (an SRL called "Dupont Jean"): do not add
   the bare personal name as an alias of the company's own entity, or bank transfers to that person
   would be attributed to the company itself.
-- **Legal form** — komptine stores `kap` (companies with capital: SA/NV) or `app` (companies without
+- **Legal form** — komptine stores `pp` (sole proprietor), `kap` (companies with capital: SA/NV) or `app` (companies without
   capital: SRL/BV, SC/CV, SNC/VOF, SComm/CommV); `setup` records it, with the form itself when
   it was given by name. `uv run compta <slug> company show` prints both; an SNC/VOF or
   SComm/CommV set up as plain `app` is corrected with
@@ -126,7 +148,7 @@ assets, director remuneration goes to `6185`. Add the accounts you need with
 ## Checks
 
 - `uv run compta <slug> accounts list` shows the chart.
-- `uv run compta <slug> bnb status --year <year>` lists the identity fields still missing for the
+- For companies, `uv run compta <slug> bnb status --year <year>` lists the identity fields still missing for the
   annual accounts; they are completed in steps 02 and 07.
 - `decisions.md` records the legal form, the financial year and anything you inferred.
 

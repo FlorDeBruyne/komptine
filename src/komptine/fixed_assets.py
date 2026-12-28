@@ -33,6 +33,7 @@ from decimal import ROUND_CEILING, Decimal, InvalidOperation
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from komptine.company import require_corporate
 from komptine.db import Connection, OperationalError, Row, sql_money_sum
 from komptine.exceptions import KomptineError, ValidationError
 from komptine.i18n import M_
@@ -229,6 +230,7 @@ def set_deduction_verdict(
     """
     from komptine.audit import log_audit
 
+    require_corporate(conn)
     asset = get_asset(conn, asset_id)
     if asset is None:
         raise KomptineError(f"Fixed asset {asset_id} not found")
@@ -281,6 +283,7 @@ def clear_deduction_verdict(conn: Connection, asset_id: int, *, username: str, r
     """Drop an asset's verdict, returning it to "never assessed" (retained in full)."""
     from komptine.audit import log_audit
 
+    require_corporate(conn)
     previous = get_deduction_verdict(conn, asset_id)
     if previous is None:
         raise ValidationError(f"Asset {asset_id} has no art. 75, 3° verdict to clear")
@@ -322,6 +325,7 @@ def set_deduction_category(
     """
     from komptine.audit import log_audit
 
+    require_corporate(conn)
     asset = get_asset(conn, asset_id)
     if asset is None:
         raise KomptineError(f"Fixed asset {asset_id} not found")
@@ -369,6 +373,7 @@ def set_deduction_attestation(
     """
     from komptine.audit import log_audit, require_audit_identity
 
+    require_corporate(conn)
     username, reason = require_audit_identity(
         "set_deduction_attestation", username=username, reason=reason
     )
@@ -448,6 +453,7 @@ def set_disposal_proceeds(
     """
     from komptine.audit import log_audit
 
+    require_corporate(conn)
     asset = get_asset(conn, asset_id)
     if asset is None:
         raise KomptineError(f"Fixed asset {asset_id} not found")
@@ -1086,6 +1092,8 @@ def add_asset(
         if rate_value <= 0 or rate_value > 100:
             raise ValidationError("depreciation_rate must be in (0, 100]")
 
+    if deduction_category is not None or (deduction_attestation or "").strip():
+        require_corporate(conn)
     _validate_deduction_category(deduction_category)
 
     if bank_transaction_id is not None:

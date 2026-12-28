@@ -13,7 +13,7 @@
 } %}
 <div class="page-header">
   <div>
-    <div class="eyebrow">{{ _("Close", ctx="closing") }} · {{ _("Tax") }}</div>
+    {% if not sole_proprietor %}<div class="eyebrow">{{ _("Close", ctx="closing") }} · {{ _("Tax") }}</div>{% endif %}
     <h1>{{ _("Vehicle Register") }}</h1>
     <div class="subtitle">
       {{ company }}{% if year %} · {{ _("Fiscal year {year}", year=year) }}{% endif %}
@@ -22,7 +22,7 @@
   <div class="page-actions">
   </div>
 </div>
-{{ tax_tabs(year, 'vehicles', is_superuser) }}
+{% if not sole_proprietor %}{{ tax_tabs(year, 'vehicles', is_superuser) }}{% endif %}
 
 <div style="padding: 0 32px 40px; max-width: 1000px">
 

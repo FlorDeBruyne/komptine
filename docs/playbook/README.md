@@ -16,6 +16,9 @@ first for the rules that always apply.
    and, for a company whose VAT komptine files, each quarter's return to upload to Intervat
    ([`10-vat-quarterly.md`](10-vat-quarterly.md)).
 
+For a [sole proprietor](01-setup.md#sole-proprietors), use `PP` and keep the accounting
+and applicable VAT steps. Skip corporate filings and go from step 07 directly to step 09.
+
 **A finished year to look at.** `uv run komptine demo` creates an invented company and keeps
 its books with this playbook's commands, printing each one: its workspace (`~/komptine/demo`)
 shows what steps 01 to 10 leave behind. It is an example of the sequence, never a source of

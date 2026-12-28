@@ -31,6 +31,22 @@ def _get_conn(ctx: click.Context):
     return get_connection()
 
 
+def _corporate_conn(ctx: click.Context):
+    """Open the company's books only for an applicable corporate command."""
+    from komptine.company import require_corporate
+    from komptine.exceptions import ValidationError
+
+    conn = _get_conn(ctx)
+    try:
+        require_corporate(conn)
+    except Exception as exc:
+        conn.close()
+        if isinstance(exc, ValidationError):
+            raise click.ClickException(str(exc)) from exc
+        raise
+    return conn
+
+
 # SQLite's words for a column or table the database lacks.
 _MISSING_SCHEMA_RE = re.compile(r"no such (?:column|table)|has no column named")
 
@@ -1779,8 +1795,9 @@ def report_pnl(ctx: click.Context, from_date: str, to_date: str, xlsx: str | Non
             click.echo(f"  {r.account_code:8} {r.account_label:40} {r.amount:>12.2f}")
         click.echo(f"\n  Total income:                {pnl.total_income:>12.2f}")
         click.echo(f"  Total expenses:              {pnl.total_expenses:>12.2f}")
-        click.echo(f"  Result before tax provision: {pnl.result_before_tax:>12.2f}")
-        click.echo(f"  Tax provision:               {pnl.tax_provision:>12.2f}")
+        if pnl.corporate_tax_applicable:
+            click.echo(f"  Result before tax provision: {pnl.result_before_tax:>12.2f}")
+            click.echo(f"  Tax provision:               {pnl.tax_provision:>12.2f}")
         click.echo(f"  Net result:                  {pnl.net_result:>12.2f}")
     finally:
         conn.close()
@@ -3335,7 +3352,7 @@ def export_form_275u(
     from komptine.form275f import company_275f_info
     from komptine.form275u import compute_275u, write_form275u_pdf_file
 
-    conn = _get_conn(ctx)
+    conn = _corporate_conn(ctx)
     try:
         if fmt == "xlsx":
             if force:
@@ -3384,7 +3401,7 @@ def export_form_275f(ctx: click.Context, year: int, output: str) -> None:
     """
     from komptine.form275f import compute_275f, write_form275f_pdf_file
 
-    conn = _get_conn(ctx)
+    conn = _corporate_conn(ctx)
     try:
         result = compute_275f(conn, year)
         write_form275f_pdf_file(conn, Path(output), year)
@@ -3417,7 +3434,7 @@ def export_biztax_pdf(ctx: click.Context, year: int, output: str) -> None:
     """
     from komptine.biztax_pdf import write_biztax_pdf_file
 
-    conn = _get_conn(ctx)
+    conn = _corporate_conn(ctx)
     try:
         write_biztax_pdf_file(conn, Path(output), year)
         click.echo(f"Détail du calcul ISoc {year} (ex. imp. {year + 1}) written to {output}")
@@ -3445,7 +3462,7 @@ def export_biztax_fill_sheet(ctx: click.Context, year: int, as_json: bool) -> No
         linked_company_connection,
     )
 
-    conn = _get_conn(ctx)
+    conn = _corporate_conn(ctx)
     try:
         with linked_company_connection(conn, year) as linked_conn:
             sheet = compute_fill_sheet(conn, year, linked_conn=linked_conn)
@@ -3480,7 +3497,7 @@ def bnb_status(ctx: click.Context, year: int, schema: str, fy_start: str | None)
     """
     from komptine.bnb import bnb_identification_status
 
-    conn = _get_conn(ctx)
+    conn = _corporate_conn(ctx)
     try:
         legal_form = _bnb_legal_form(conn)
         try:
@@ -3534,7 +3551,7 @@ def bnb_prepare(
     from komptine.bnb_identity import seed_identification_from_prior
     from komptine.exceptions import KomptineError
 
-    conn = _get_conn(ctx)
+    conn = _corporate_conn(ctx)
     try:
         legal_form = _bnb_legal_form(conn)
         try:
@@ -3605,7 +3622,7 @@ def bnb_import_prior(
     from komptine.bnb_import import import_prior_xbrl
     from komptine.exceptions import KomptineError
 
-    conn = _get_conn(ctx)
+    conn = _corporate_conn(ctx)
     try:
         try:
             result = import_prior_xbrl(
@@ -3676,7 +3693,7 @@ def bnb_identity_show(ctx: click.Context, year: int) -> None:
     )
     from komptine.company import enterprise_number_of, load_company
 
-    conn = _get_conn(ctx)
+    conn = _corporate_conn(ctx)
     try:
         data = carried_identification(conn, year)
         source = identification_source(conn, year)
@@ -3731,7 +3748,7 @@ def bnb_identity_set(ctx: click.Context, year: int, username: str, **options: st
     from komptine.exceptions import KomptineError
 
     changes = {key: value for key, value in options.items() if value is not None}
-    conn = _get_conn(ctx)
+    conn = _corporate_conn(ctx)
     try:
         try:
             data = update_identification(conn, year, changes, username=username)
@@ -3756,7 +3773,7 @@ def bnb_directors_list(ctx: click.Context, year: int) -> None:
     """List the year's directors (its own list, or the one it inherits)."""
     from komptine.bnb_identity import directors
 
-    conn = _get_conn(ctx)
+    conn = _corporate_conn(ctx)
     try:
         rows = directors(conn, year)
     finally:
@@ -3799,7 +3816,7 @@ def bnb_directors_add(ctx: click.Context, year: int, username: str, **fields: st
     from komptine.bnb_identity import add_director
     from komptine.exceptions import KomptineError
 
-    conn = _get_conn(ctx)
+    conn = _corporate_conn(ctx)
     try:
         try:
             add_director(conn, year, dict(fields), username=username)
@@ -3824,7 +3841,7 @@ def bnb_directors_remove(
     from komptine.bnb_identity import remove_director
     from komptine.exceptions import KomptineError
 
-    conn = _get_conn(ctx)
+    conn = _corporate_conn(ctx)
     try:
         try:
             remove_director(conn, year, first_name, last_name, username=username)
@@ -3863,7 +3880,7 @@ def bnb_set_text(
     if clear == (text_file is not None):
         raise click.ClickException("give either --file or --clear")
     text = None if clear else Path(text_file).read_text(encoding="utf-8")
-    conn = _get_conn(ctx)
+    conn = _corporate_conn(ctx)
     try:
         try:
             if text is None:
@@ -3932,7 +3949,7 @@ def bnb_set_debt_maturity(
     """
     from komptine.bnb import save_debt_maturity
 
-    conn = _get_conn(ctx)
+    conn = _corporate_conn(ctx)
     try:
         decision = save_debt_maturity(
             conn,
@@ -3987,7 +4004,7 @@ def bnb_set_no_deposit(
     from komptine.bnb import save_no_deposit
     from komptine.exceptions import KomptineError
 
-    conn = _get_conn(ctx)
+    conn = _corporate_conn(ctx)
     try:
         decision = save_no_deposit(
             conn, year, ground=ground.replace("-", "_"), basis=basis, username=username
@@ -4014,7 +4031,7 @@ def bnb_clear_no_deposit(ctx: click.Context, year: int, reason: str, username: s
     from komptine.bnb import clear_no_deposit
     from komptine.exceptions import KomptineError
 
-    conn = _get_conn(ctx)
+    conn = _corporate_conn(ctx)
     try:
         clear_no_deposit(conn, year, username=username, reason=reason)
         conn.commit()
@@ -4035,7 +4052,7 @@ def bnb_clear_debt_maturity(ctx: click.Context, year: int, reason: str, username
     from komptine.bnb import clear_debt_maturity
     from komptine.exceptions import KomptineError
 
-    conn = _get_conn(ctx)
+    conn = _corporate_conn(ctx)
     try:
         clear_debt_maturity(conn, year, username=username, reason=reason)
         conn.commit()
@@ -4070,7 +4087,7 @@ def bnb_set_turnover_disclosure(
     """
     from komptine.bnb import clear_pnl_disclosure, load_pnl_disclosure, save_pnl_disclosure
 
-    conn = _get_conn(ctx)
+    conn = _corporate_conn(ctx)
     try:
         if clear:
             clear_pnl_disclosure(conn, year)
@@ -5975,7 +5992,8 @@ def auth_revoke_links(ctx: click.Context, holder: str | None, username: str, rea
     required=True,
     help="'kap' = with capital (SA/NV); 'app' = without capital (SRL/BV, SC/CV, SNC/VOF,"
     " SComm/CommV). Or the form's own name (SRL, BV, SA, NV, SC, CV, SNC, VOF, SComm, CommV),"
-    " which records the form too: an SNC/VOF or an SComm/CommV is named, never just 'app'.",
+    " which records the form too: an SNC/VOF or an SComm/CommV is named, never just 'app'."
+    " PP (EI, eenmanszaak, sole-proprietor) keeps books only, without corporate or personal tax.",
 )
 @click.option("--vat-number", default=None, help="Belgian VAT number, e.g. BE0123456749.")
 @click.option(
@@ -6059,6 +6077,12 @@ def setup(
     click.echo(f"  accounts seeded: {result.accounts_seeded}")
     numbers = " · ".join(n for n in (result.vat_number, result.enterprise_number) if n)
     click.echo(f"  company: {company_name} · {numbers} · legal form {legal_form}")
+    from komptine.company import legal_form_setting
+
+    if legal_form_setting(legal_form)[0] == "pp":
+        click.echo(
+            "  Sole proprietor, books only. No corporate filings or personal tax calculation."
+        )
     for key, (old, new) in result.corrected.items():
         click.echo(f"  corrected {key}: {old} → {new or '— (removed)'}")
     click.echo(f"  dashboard user: {result.username}")
@@ -6163,7 +6187,7 @@ def company_show(ctx: click.Context) -> None:
     "--legal-form",
     default=None,
     help="'kap' (with capital: SA/NV), 'app' (without capital: SRL/BV, SC/CV, SNC/VOF,"
-    " SComm/CommV), or the form's own name (SRL, SComm, VOF…), which records the form too.",
+    " SComm/CommV), the form's own name (SRL, SComm, VOF…) or PP (sole proprietor, books only).",
 )
 @click.option("--vat-number", default=None, help="Belgian VAT number (BE0123456749).")
 @click.option(
@@ -6865,7 +6889,7 @@ def fa_set_category(
     """
     from komptine.fixed_assets import get_asset, set_deduction_category
 
-    conn = _get_conn(ctx)
+    conn = _corporate_conn(ctx)
     try:
         set_deduction_category(conn, asset_id, category, username=username, reason=reason)
         asset = get_asset(conn, asset_id)
@@ -6976,7 +7000,7 @@ def fa_set_art75(
             raise click.UsageError("verdict 'partiel' requires --kept")
         kept = defaults[verdict]
 
-    conn = _get_conn(ctx)
+    conn = _corporate_conn(ctx)
     try:
         set_deduction_verdict(
             conn,
@@ -7004,7 +7028,7 @@ def fa_clear_art75(ctx: click.Context, asset_id: int, reason: str, username: str
     from komptine.exceptions import KomptineError
     from komptine.fixed_assets import clear_deduction_verdict
 
-    conn = _get_conn(ctx)
+    conn = _corporate_conn(ctx)
     try:
         clear_deduction_verdict(conn, asset_id, username=username, reason=reason)
         click.echo(f"Asset #{asset_id}: art. 75, 3° verdict cleared")
@@ -7465,7 +7489,7 @@ def year_end_set_stock(
     "file_path",
     type=click.Path(exists=True, dir_okay=False),
     default=None,
-    help="A JSON list of the provisions standing: kind, label, amount, tax, tax_basis.",
+    help="JSON list with kind, label and amount, plus tax and tax_basis for companies.",
 )
 @click.option("--none", "no_provision", is_flag=True, help="No provision is needed.")
 @click.option(
@@ -7493,6 +7517,9 @@ def year_end_set_provisions(
     username: str,
 ) -> None:
     """Record the provisions standing on 31 December YEAR and book them.
+
+    In PP books give only kind, label and amount. Omit tax, tax_basis,
+    --opening-taxed and --opening-basis. The tax rules below are for companies.
 
     The file lists every provision still needed, the ones of earlier years included:
     `kind` (pensions, major_repairs, environmental, other), `label` (what it covers),
@@ -7617,6 +7644,8 @@ def year_end_write_down(
 ) -> None:
     """Record what is judged lost on one customer invoice on 31 December YEAR.
 
+    In PP books omit --tax and --tax-basis. The tax rules below are for companies.
+
     AMOUNT is the write-down standing at that date: komptine books the change since
     the previous decision (6340 ↔ 409, a reversal 409 ↔ 6341). A taxed write-down
     enters the corporate-tax base (return code 1020); an exempt one needs every
@@ -7641,9 +7670,10 @@ def year_end_write_down(
         except KomptineError as exc:
             raise click.ClickException(str(exc)) from exc
         entry = f"entry #{done.entry_id}" if done.entry_id else "no entry needed"
+        treatment = f"{done.tax_treatment}, " if done.tax_treatment != "none" else ""
         click.echo(
             f"{document_id}: write-down of {done.amount} on 31 December {year}"
-            f" ({done.tax_treatment}, {entry})."
+            f" ({treatment}{entry})."
         )
     finally:
         conn.close()
@@ -7842,7 +7872,7 @@ def biztax_set_linked(
     """
     from komptine.biztax import save_linked_companies
 
-    conn = _get_conn(ctx)
+    conn = _corporate_conn(ctx)
     try:
         decision = save_linked_companies(
             conn,
@@ -7873,7 +7903,7 @@ def biztax_clear_linked(ctx: click.Context, year: int, reason: str, username: st
     from komptine.biztax import clear_linked_companies
     from komptine.exceptions import KomptineError
 
-    conn = _get_conn(ctx)
+    conn = _corporate_conn(ctx)
     try:
         clear_linked_companies(conn, year, username=username, reason=reason)
         conn.commit()
@@ -7907,7 +7937,7 @@ def biztax_set_small_company(
     from komptine.biztax import record_small_company
     from komptine.exceptions import KomptineError
 
-    conn = _get_conn(ctx)
+    conn = _corporate_conn(ctx)
     try:
         record_small_company(conn, year, applies=applies, basis=basis, note=note, username=username)
         conn.commit()
@@ -7960,7 +7990,7 @@ def biztax_set_car_benefit(
     """
     from komptine.biztax import load_car_benefit, save_car_benefit
 
-    conn = _get_conn(ctx)
+    conn = _corporate_conn(ctx)
     try:
         save_car_benefit(
             conn,
@@ -7993,7 +8023,7 @@ def biztax_clear_car_benefit(ctx: click.Context, year: int, reason: str, usernam
     from komptine.biztax import clear_car_benefit
     from komptine.exceptions import KomptineError
 
-    conn = _get_conn(ctx)
+    conn = _corporate_conn(ctx)
     try:
         clear_car_benefit(conn, year, username=username, reason=reason)
         conn.commit()
@@ -8020,7 +8050,7 @@ def biztax_set_constituted_before(
     """
     from komptine.biztax import save_constituted_before
 
-    conn = _get_conn(ctx)
+    conn = _corporate_conn(ctx)
     try:
         save_constituted_before(conn, before, basis=basis, username=username)
         conn.commit()
@@ -8039,7 +8069,8 @@ def biztax_set_constituted_before(
 def biztax_set_constitution_date(ctx: click.Context, date: str, basis: str, username: str) -> None:
     """Record the exact constitution date DATE (ISO), replacing any « before » bound.
 
-    Drives the art. 218 §2 three-period window and code 1496.
+    For PP books this records the start of the business for the opening checks.
+    For companies it drives the art. 218 §2 three-period window and code 1496.
     """
     from komptine.biztax import save_constitution_date
 
@@ -8084,7 +8115,7 @@ def biztax_set_sme_rate(
     from komptine.biztax import SME_RATE_SECTION, record_decision, save_sme_rate
     from komptine.exceptions import KomptineError
 
-    conn = _get_conn(ctx)
+    conn = _corporate_conn(ctx)
     try:
         record_decision(
             conn,
@@ -8140,7 +8171,7 @@ def biztax_set_va_majoration(
     from komptine.biztax import VA_MAJORATION_SECTION, record_decision, save_va_majoration
     from komptine.exceptions import KomptineError
 
-    conn = _get_conn(ctx)
+    conn = _corporate_conn(ctx)
     try:
         record_decision(
             conn,
@@ -8214,7 +8245,7 @@ def biztax_set_enrolled_tax(
     )
     from komptine.exceptions import KomptineError
 
-    conn = _get_conn(ctx)
+    conn = _corporate_conn(ctx)
     try:
         old = load_enrolled_tax(conn, year)
 
@@ -8287,7 +8318,7 @@ def biztax_set_loss_deduction(
     from komptine.biztax import LOSS_DEDUCTION_SECTION, record_decision, save_loss_deduction_block
     from komptine.exceptions import KomptineError
 
-    conn = _get_conn(ctx)
+    conn = _corporate_conn(ctx)
     try:
         record_decision(
             conn,
@@ -8330,7 +8361,7 @@ def biztax_set_opening_losses(
     from komptine.biztax import OPENING_LOSSES_SECTION, record_decision, save_opening_fiscal_losses
     from komptine.exceptions import KomptineError
 
-    conn = _get_conn(ctx)
+    conn = _corporate_conn(ctx)
     try:
         record_decision(
             conn,
@@ -8365,7 +8396,7 @@ def biztax_set_liberalites(
     from komptine.biztax import LIBERALITES_SECTION, record_decision, save_liberalites
     from komptine.exceptions import KomptineError
 
-    conn = _get_conn(ctx)
+    conn = _corporate_conn(ctx)
     try:
         record_decision(
             conn,
@@ -8400,7 +8431,7 @@ def biztax_set_filed_provision(
     from komptine.biztax import FILED_PROVISION_SECTION, record_decision, save_filed_provision
     from komptine.exceptions import KomptineError
 
-    conn = _get_conn(ctx)
+    conn = _corporate_conn(ctx)
     try:
         record_decision(
             conn,
@@ -8431,7 +8462,7 @@ def _clear_decision_command(name: str, clear: str, what: str) -> None:
         from komptine import biztax as decisions
         from komptine.exceptions import KomptineError
 
-        conn = _get_conn(ctx)
+        conn = _corporate_conn(ctx)
         try:
             getattr(decisions, clear)(conn, year, username=username, reason=reason)
             conn.commit()
@@ -8481,7 +8512,7 @@ def tax_facts_command(ctx: click.Context, year: int, as_json: bool) -> None:
     from komptine.exceptions import KomptineError
     from komptine.tax_advice import facts_text, tax_facts
 
-    conn = _get_conn(ctx)
+    conn = _corporate_conn(ctx)
     try:
         try:
             with linked_company_connection(conn, year) as linked_conn:
@@ -8516,7 +8547,7 @@ def advice_publish(ctx: click.Context, file: str, year: int, username: str) -> N
     from komptine.tax_advice import publish_advice
 
     text = Path(file).read_text(encoding="utf-8-sig")
-    conn = _get_conn(ctx)
+    conn = _corporate_conn(ctx)
     try:
         try:
             published = publish_advice(conn, year, text, username=username)
@@ -8538,7 +8569,7 @@ def advice_show(ctx: click.Context, year: int) -> None:
     """Print the year's published tax advice."""
     from komptine.tax_advice import load_advice
 
-    conn = _get_conn(ctx)
+    conn = _corporate_conn(ctx)
     try:
         published = load_advice(conn, year)
         if published is None:

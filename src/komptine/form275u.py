@@ -51,6 +51,7 @@ from decimal import Decimal
 from pathlib import Path
 from xml.sax.saxutils import escape as esc
 
+from komptine.company import require_corporate
 from komptine.db import Connection
 from komptine.exceptions import ValidationError
 from komptine.form275f import _fr_amount as fr_amount
@@ -320,6 +321,7 @@ def compute_275u(conn: Connection, year: int, *, tax_return=None) -> Form275URes
     """
     from komptine.biztax import compute_tax_return, exercise_for_year
 
+    require_corporate(conn)
     if tax_return is None:
         tax_return = compute_tax_return(conn, year)
     elif tax_return.year != year:

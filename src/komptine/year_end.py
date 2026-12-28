@@ -40,6 +40,7 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from decimal import Decimal, InvalidOperation
 
+from komptine.company import is_sole_proprietor
 from komptine.db import Connection, sql_money_sum
 from komptine.exceptions import ValidationError
 
@@ -458,7 +459,7 @@ def _text(raw: dict, key: str) -> str:
     return value.strip()
 
 
-def _provision(raw: dict) -> Provision:
+def _provision(raw: dict, *, books_only: bool) -> Provision:
     kind = _text(raw, "kind")
     if kind not in PROVISION_KINDS:
         raise ValidationError(
@@ -470,6 +471,10 @@ def _provision(raw: dict) -> Provision:
     amount = _money(raw.get("amount"), f"provision « {label} »")
     tax = _text(raw, "tax")
     tax_basis = _text(raw, "tax_basis")
+    if books_only:
+        if tax or tax_basis:
+            raise ValidationError("Omit tax and tax_basis for a sole proprietor's provisions")
+        return Provision(kind, label, amount, "", "")
     if amount > _ZERO and (tax not in TAX_TREATMENTS or not tax_basis):
         raise ValidationError(
             f"Provision « {label} »: say how it is taxed (exempt or taxed) and on what basis."
@@ -481,7 +486,8 @@ def _provision(raw: dict) -> Provision:
 def provisions_of(answer: Answer | None) -> tuple[Provision, ...]:
     if answer is None:
         return ()
-    return tuple(_provision(item) for item in answer.answer.get("items", ()))
+    books_only = answer.answer.get("books_only") is True
+    return tuple(_provision(item, books_only=books_only) for item in answer.answer.get("items", ()))
 
 
 def provisions_opening(conn: Connection, year: int) -> Decimal | None:
@@ -584,6 +590,9 @@ def set_provisions(
     reserve starts: without it a provision taxed the year it was booked would enter
     the base again, and its reversal would never give that tax back.
 
+    A sole proprietor records the same accounting amounts without a tax decision
+    on either the opening or the closing provisions.
+
     Raises:
         ValidationError: no username or basis, an item without label, amount, tax
             treatment or tax basis, a provision standing in the books that the
@@ -597,7 +606,8 @@ def set_provisions(
     who, why = _who_and_basis("recording the provisions", username, basis)
     closing = _open_exercise(conn, year)
     _no_later_answer(conn, year, "provisions")
-    listed = [_provision(item) for item in (items or [])]
+    books_only = is_sole_proprietor(conn)
+    listed = [_provision(item, books_only=books_only) for item in (items or [])]
     totals: dict[str, Decimal] = {}
     for item in listed:
         totals[item.kind] = totals.get(item.kind, _ZERO) + item.amount
@@ -614,7 +624,12 @@ def set_provisions(
                 f"The books carry a provision of {booked} for {kind} ({account}) on"
                 f" {closing}: list it with its amount, 0 if it is no longer needed"
             )
-    opening = _opening_statement(conn, year, opening_taxed, opening_basis)
+    if books_only:
+        if opening_taxed is not None or opening_basis:
+            raise ValidationError("Omit the opening tax statement for a sole proprietor")
+        opening = None
+    else:
+        opening = _opening_statement(conn, year, opening_taxed, opening_basis)
     # Only an answer that will be recorded adds its accounts to the chart.
     _ensure_accounts(conn, needed)
     try:
@@ -653,6 +668,10 @@ def set_provisions(
         )
         if opening is not None:
             answer["opening"] = opening
+        # "None" with no opening provision needs no tax decision in either
+        # mode. Keep that answer usable after a legal form correction.
+        if books_only and (listed or provisions_opening(conn, year) is not None):
+            answer["books_only"] = True
         return _record(
             conn, year, "provisions", answer, why, who, closing, lines, f"Provisions {closing}"
         )
@@ -786,7 +805,8 @@ def set_write_down(
     records that the invoice was looked at and nothing is lost, or reverses an
     earlier write-down. The entry on the closing date books the change since the
     previous decision: an addition 6340 ↔ 409, a reversal 409 ↔ 6341. A positive
-    amount needs its tax treatment (``exempt`` or ``taxed``) and the basis of it.
+    amount needs its tax treatment (``exempt`` or ``taxed``) and its basis, except
+    for a sole proprietor, who records the amount and reason alone.
 
     Raises:
         ValidationError: no username or reason, the invoice is not a customer
@@ -821,7 +841,11 @@ def set_write_down(
             f" on {closing} ({item.open})"
         )
     treatment, tax_why = (tax_treatment or "").strip(), (tax_basis or "").strip()
-    if standing > _ZERO and (treatment not in TAX_TREATMENTS or not tax_why):
+    if is_sole_proprietor(conn):
+        if treatment or tax_why:
+            raise ValidationError("Omit the tax treatment and its basis for a sole proprietor")
+        treatment = "none"
+    elif standing > _ZERO and (treatment not in TAX_TREATMENTS or not tax_why):
         raise ValidationError(
             "A write-down needs its tax treatment (exempt or taxed) and the basis of it."
             " Exempt needs every condition of art. 48 CIR92 and art. 22 to 27 AR/CIR92 (a"
@@ -1037,6 +1061,30 @@ def recorded_entry_hold(conn: Connection, entry_id: int) -> str | None:
             f" --write-down {document_id}), and its entry follows"
         )
     return None
+
+
+def require_corporate_answers(conn: Connection) -> None:
+    """A form correction must never turn an absent tax decision into an exemption."""
+    provisions = conn.execute(
+        "SELECT year FROM year_end_answers WHERE question = 'provisions' "
+        "AND json_extract(answer, '$.books_only') = 1 ORDER BY year DESC LIMIT 1"
+    ).fetchone()
+    if provisions:
+        raise ValidationError(
+            f"The {provisions['year']} provisions were recorded without corporate tax decisions."
+            " Use komptine year-end clear --provisions before switching from PP, then record"
+            " the provisions again with their tax treatment."
+        )
+    for row in conn.execute(
+        "SELECT year, document_id, amount FROM receivable_write_downs "
+        "WHERE tax_treatment = 'none' ORDER BY year DESC"
+    ):
+        if Decimal(row["amount"]) > _ZERO:
+            raise ValidationError(
+                f"The {row['year']} write-down on {row['document_id']} has no tax treatment."
+                " Use komptine year-end clear --write-down before switching from PP, then"
+                " record the write-down again with its tax treatment."
+            )
 
 
 def taxed_provisions(conn: Connection, as_of: str, *, opening: bool = False) -> Decimal:

@@ -7,6 +7,7 @@ import logging
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
+from itertools import chain
 from pathlib import Path
 
 from komptine.db import Connection, IntegrityError, Row, shipped_path
@@ -168,6 +169,7 @@ def default_doc_required(code: str) -> int:
 
 #: The default chart ``komptine accounts seed`` and ``POST /accounts/seed`` load.
 BUNDLED_PCMN_CSV = shipped_path("data", "pcmn_accounts.csv")
+SOLE_PROPRIETOR_ACCOUNT = "109"
 
 #: Labels an earlier bundled chart gave a code whose PCMN meaning differs from
 #: the one the bundled chart now carries.
@@ -277,11 +279,25 @@ def seed_accounts(conn: Connection, csv_path: Path) -> tuple[int, int]:
     differs in the current chart, and those are logged as a warning
     (:func:`superseded_seed_labels`; the CLI and the API list them).
     """
+    from komptine.company import is_sole_proprietor
+
+    # A convention for personal movements in a PP workspace. As with all codes in
+    # the bundled chart, an existing account (including its label) wins on reseed.
+    extra = []
+    if Path(csv_path) == BUNDLED_PCMN_CSV and is_sole_proprietor(conn):
+        extra.append(
+            {
+                "code": SOLE_PROPRIETOR_ACCOUNT,
+                "label": "Compte de l'exploitant",
+                "account_type": "equity",
+                "parent_code": "10",
+            }
+        )
     inserted = 0
     skipped = 0
     with open(csv_path, encoding="utf-8", newline="") as f:
         reader = csv.DictReader(f)
-        for row in reader:
+        for row in chain(reader, extra):
             code = row["code"].strip()
             label = row["label"].strip()
             account_type = row["account_type"].strip()

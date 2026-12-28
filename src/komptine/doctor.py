@@ -30,6 +30,7 @@ from decimal import Decimal
 from typing import TYPE_CHECKING
 
 from komptine.branding import display_name
+from komptine.company import is_sole_proprietor
 from komptine.db import Connection
 from komptine.exceptions import KomptineError, ValidationError
 
@@ -530,6 +531,10 @@ def books_fingerprint(conn: Connection, year: int, step: str) -> str:
     _require_manual(step)
     _, start, end = _exercise_span(conn, year)
     digest = hashlib.sha256()
+    # A corrected form changes what the handover delivers, even with no new
+    # entries. Leave pre-existing corporate fingerprints byte-for-byte intact.
+    if step == "09" and is_sole_proprietor(conn):
+        digest.update(b"\x1dsole_proprietor")
     for queries in _COVERS[step]:
         for table, sql, params in queries(start, end):
             rows = conn.execute(sql, params).fetchall()
@@ -713,11 +718,10 @@ def _earliest_pending(conn: Connection, today: datetime.date, *, before: int) ->
 # ---------------------------------------------------------------------------
 
 
-def _setup(conn: Connection) -> list[Finding]:
+def _setup(conn: Connection, settings: dict) -> list[Finding]:
     from komptine.biztax import load_constituted_before, load_constitution_date
-    from komptine.company import load_company, missing_for_exports
+    from komptine.company import LEGAL_FORMS, missing_for_exports
 
-    settings = load_company(conn)
     found = []
     if not settings["name"]:
         found.append(
@@ -727,13 +731,13 @@ def _setup(conn: Connection) -> list[Finding]:
                 'komptine company set --name "…" --username <you>',
             )
         )
-    if settings["legal_form"] not in ("kap", "app"):
+    if settings["legal_form"] not in LEGAL_FORMS:
         found.append(
             Finding(
                 "todo",
                 "the legal form is not recorded (kap: SA/NV; app: SRL/BV, SC/CV, SNC/VOF,"
-                " SComm/CommV — an SNC/VOF or SComm/CommV by its name)",
-                "komptine company set --legal-form <app|kap|SNC|SComm…> --username <you>",
+                " SComm/CommV — an SNC/VOF or SComm/CommV by its name, PP: sole proprietor)",
+                "komptine company set --legal-form <app|kap|PP|SNC|SComm…> --username <you>",
             )
         )
     if not settings["vat_number"] and not settings["enterprise_number"]:
@@ -765,7 +769,11 @@ def _setup(conn: Connection) -> list[Finding]:
                 "komptine company set --street … --postal-code … --city … --username <you>",
             )
         )
-    if load_constitution_date(conn) is None and load_constituted_before(conn) is None:
+    if (
+        settings["legal_form"] != "pp"
+        and load_constitution_date(conn) is None
+        and load_constituted_before(conn) is None
+    ):
         found.append(
             Finding(
                 "check",
@@ -777,7 +785,7 @@ def _setup(conn: Connection) -> list[Finding]:
     return found
 
 
-def _prior_year(conn: Connection, year: int) -> Step:
+def _prior_year(conn: Connection, year: int, *, books_only: bool) -> Step:
     """Step 02: the books continue from a year komptine keeps, or the opening is in place.
 
     Continuity counts only when komptine really keeps the previous year (:func:`_kept`): a
@@ -791,9 +799,10 @@ def _prior_year(conn: Connection, year: int) -> Step:
     end = f"{first}-12-31"
     constituted = load_constitution_date(conn)
     if constituted is not None and constituted >= start:
+        event = "the business started" if books_only else "the company was constituted"
         return _step(
             "02",
-            [Finding("info", f"the company was constituted on {constituted}: no previous year")],
+            [Finding("info", f"{event} on {constituted}: no previous year")],
             "not_applicable",
         )
     prior = first - 1
@@ -859,7 +868,16 @@ def _prior_year(conn: Connection, year: int) -> Step:
             (start, end),
         )
     ]
-    if not opening:
+    if not opening and books_only:
+        found.append(
+            Finding(
+                "todo",
+                f"no opening entry (journal OUV) on {start}. Load the prior closing trial balance"
+                f" or, if the business started in {first}, record its start date",
+                f"komptine opening load opening.csv --date {start}",
+            )
+        )
+    elif not opening:
         found.append(
             Finding(
                 "todo",
@@ -911,6 +929,8 @@ def _prior_year(conn: Connection, year: int) -> Step:
                     "komptine fa add --label … --asset-account … --cost … --life …",
                 )
             )
+    if books_only:
+        return _step("02", found)
     # The N-1 column is the deposit's: a year that owes none (art. 3:9 CSA) imports none.
     comparatives = conn.execute(
         "SELECT 1 FROM bnb_filing_data WHERE year = ? AND section_key = 'prior_override'",
@@ -1187,7 +1207,7 @@ def _bookings(conn: Connection, year: int, coverage: dict) -> list[Finding]:
 
 
 def _year_end(
-    conn: Connection, year: int, coverage: dict, *, linked_conn: Connection | None
+    conn: Connection, year: int, coverage: dict, *, linked_conn: Connection | None, books_only: bool
 ) -> list[Finding]:
     from komptine.biztax import exercise_for_year, load_small_company, load_sme_rate
     from komptine.biztax_fillsheet import compute_fill_sheet
@@ -1221,6 +1241,8 @@ def _year_end(
             )
         )
     if exercise[-1] != year:
+        if books_only:
+            return found
         found.append(
             Finding(
                 "info",
@@ -1230,6 +1252,8 @@ def _year_end(
         )
         return found
     found += _year_end_answers(conn, year)
+    if books_only:
+        return found
     if load_sme_rate(conn, year) is None:
         found.append(
             Finding(
@@ -1413,12 +1437,17 @@ def _year_end_answers(conn: Connection, year: int) -> list[Finding]:
         asked = (
             f"the provisions on 31 December {year} are not recorded: ask the human which"
             " risks and charges call for one (a dispute, a warranty, a major repair), or"
-            " that none does, and how each is taxed: exempt only for an obligation the company"
-            " contracted or a legal one other than accounting law (art. 194 CIR92), never for"
-            " a repair that is only planned"
+            " that none does"
         )
+        books_only = is_sole_proprietor(conn)
+        if not books_only:
+            asked += (
+                ", and how each is taxed: exempt only for an obligation the company"
+                " contracted or a legal one other than accounting law (art. 194 CIR92), never for"
+                " a repair that is only planned"
+            )
         command = f"komptine year-end set-provisions --year {year} --none --basis <text>"
-        opening = year_end.provisions_opening(conn, year)
+        opening = None if books_only else year_end.provisions_opening(conn, year)
         if opening is not None:
             # A provision taxed when it was booked must not be taxed again: the first
             # answer says where the taxed reserve starts.
@@ -1699,6 +1728,8 @@ def diagnose(
     """
     from komptine.company import load_company
 
+    settings = load_company(conn)
+    books_only = settings["legal_form"] == "pp"
     audit = _audit_findings(conn, year)
     coverage = _coverage(conn, year)
     exercise, _, exercise_end = _exercise_span(conn, year)
@@ -1720,11 +1751,26 @@ def diagnose(
     # unless one is an error: that one is to fix now.
     early = audit.get("07", [])
     if year_over:
-        year_end = with_audit("07", _year_end(conn, year, coverage, linked_conn=linked_conn))
+        year_end = with_audit(
+            "07", _year_end(conn, year, coverage, linked_conn=linked_conn, books_only=books_only)
+        )
     else:
         early_todo = any(f.level == "todo" for f in early)
         year_end = _step("07", [not_over, *early], "todo" if early_todo else "not_yet")
-    if not year_over:
+    if books_only:
+        year_end.findings.append(
+            Finding(
+                "info",
+                "Sole proprietor (books only). BNB annual accounts, BizTax, 275F and the"
+                " CSA alarm bell are not applicable.",
+            )
+        )
+        advice = _step(
+            "08",
+            [Finding("info", "Personal income tax (IPP/PB) is outside the scope of these books.")],
+            "not_applicable",
+        )
+    elif not year_over:
         advice = _step("08", [not_over], "not_yet")
     elif exercise[-1] != year:
         advice = _step(
@@ -1735,8 +1781,8 @@ def diagnose(
     else:
         advice = _step("08", _tax_advice(conn, year))
     steps = [
-        with_audit("01", _setup(conn)),
-        _prior_year(conn, year),
+        with_audit("01", _setup(conn, settings)),
+        _prior_year(conn, year, books_only=books_only),
         with_audit("03", _bank(conn, year, today)),
         with_audit("04", _documents(conn, year)),
         with_audit("05", _bookings(conn, year, coverage)),
@@ -1759,7 +1805,7 @@ def diagnose(
     )
     return Diagnosis(
         schema=SCHEMA,
-        company=load_company(conn)["name"],
+        company=settings["name"],
         year=year,
         today=today.isoformat(),
         steps=steps,

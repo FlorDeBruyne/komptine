@@ -182,7 +182,7 @@ Long form — the rules, guards and lessons inside each — in [`design/modules.
 | `vat_filing.py` | The return of a company whose quarterly VAT komptine prepares: invoice basis, Intervat grids per the SPF notice, blockers. `compute_vat_return` branches to it for covered quarters only. See `design/vat-filing.md` |
 | `intervat.py` | The Intervat XML files (`render_vat_return`), validated offline against the official SPF schemas vendored in `schemas/intervat/` (`SOURCES.md`). komptine never files: a human uploads them |
 | `vat_listings.py` | The VAT listings from the same documents as the return: `client_listing` (Belgian VAT-registered customers above €250 a year), `intra_listing` (per EU customer: goods L, services S) |
-| `reports.py` | Trial balance, P&L, balance sheet, ledger. `profit_and_loss` = `_pretax_pnl` + synthetic 670; ⛔ **komptine shows only the balance sheet as filed**: every surface uses `filed_balance_sheet()`, raw `balance_sheet()` only feeds the BNB rubric aggregation and book audits |
+| `reports.py` | Trial balance, P&L, balance sheet, ledger. `profit_and_loss` adds synthetic 670 only for companies. ⛔ **komptine shows only the balance sheet as filed**: every surface uses `filed_balance_sheet()`, raw `balance_sheet()` only feeds the BNB rubric aggregation and book audits |
 | `accounts.py` | Chart of accounts, `is_contra_account` (wrong-side rule, register, audit), `is_appropriation_account` (69/79 stay out of the result), audited input VAT decisions via CLI or superuser `PUT /accounts/{code}/vat-deductibility` |
 | `fixed_assets.py` | Asset register, depreciation schedules |
 | `fx.py` | Rate writers preserve all history through the latest closed or BNB-filed year; identical direct writes pass, imports and seeds skip protected history |
@@ -214,7 +214,7 @@ Long form — the rules, guards and lessons inside each — in [`design/modules.
 | `biztax_pdf.py` | The ISoc computation's PDF for the administration: the return's figures only |
 | `bnb.py` | BNB XBRL/iXBRL export: PCMN→rubric aggregation, reclassifications, identification guard, annex text |
 | `bnb_import.py` | Import of a filed CBSO XBRL by **inverting `bnb`'s emission tables** (never a second mapping): comparatives + identity (`import_prior_xbrl`, audited) and the opening draft (`opening_draft`). Unread facts are listed, never dropped |
-| `company.py` | The company's own settings in `company_info` (name, numbers, VAT regime, legal form, address, contact): one validated, audited writer `set_company` (`komptine company set/show`), never raw SQL. The deposit's only source of name and numbers; numbers and model refused once anything is filed. `is_partnership`: an SNC/VOF or SComm/CommV, from the form's name (`legal_form_code`) |
+| `company.py` | Settings in `company_info`. `is_sole_proprietor` selects books only (`pp`, owner equity 109). One validated, audited writer `set_company` (`komptine company set/show`), never raw SQL. The deposit's only source of name and numbers; numbers and model refused once anything is filed. `is_partnership`: an SNC/VOF or SComm/CommV, from the form's name (`legal_form_code`) |
 | `bnb_identity.py` | The yearly BNB identity from the CLI: identification, directors, annex texts — audited writers that start from the inherited copy (`komptine bnb identity`, `komptine bnb directors`, `komptine bnb set-text`); never a write a BNB-filed year inherits |
 | `intercompany.py` | Cross-company reconciliation; config single-sourced in the canonical company's DB (`company_info.intercompany_canonical`) |
 

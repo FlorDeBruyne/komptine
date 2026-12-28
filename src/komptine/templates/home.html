@@ -11,9 +11,9 @@
   '04': {'label': _("Invoices & receipts"), 'href': '/dashboard/documents?year=' ~ year},
   '05': {'label': _("Match & categorize"), 'href': '/dashboard/matching?year=' ~ year},
   '06': {'label': _("Review bookings"), 'href': '/dashboard/sanity?year=' ~ year if is_superuser else '/dashboard/coverage?year=' ~ year},
-  '07': {'label': _("Year-end close & filings"), 'href': '/dashboard/year-end?year=' ~ year if is_superuser else '/dashboard/explications'},
+  '07': {'label': _("Year End") if sole_proprietor else _("Year-end close & filings"), 'href': '/dashboard/year-end?year=' ~ year if is_superuser else '/dashboard/explications'},
   '08': {'label': _("Tax advice"), 'href': '/dashboard/tax-advice?year=' ~ year},
-  '09': {'label': _("Handover"), 'href': '/dashboard/export?year=' ~ year if is_superuser else '/dashboard/tax-advice?year=' ~ year},
+  '09': {'label': _("Handover"), 'href': '/dashboard/export?year=' ~ year if is_superuser else ('/dashboard/explications' if sole_proprietor else '/dashboard/tax-advice?year=' ~ year)},
   '10': {'label': _("Quarterly VAT returns"), 'href': '/dashboard/vat/filing' if (is_superuser and vat_filing_mode) else ('/dashboard/vat?year=' ~ year if is_superuser else '/dashboard/explications')},
 } %}
 
@@ -49,7 +49,7 @@
       {{ pnl.net_result | euros }}&nbsp;€
     </div>
     <div class="hero-strip-sub">
-      {{ _("After estimated tax") }}
+      {{ _("Before personal income tax") if sole_proprietor else _("After estimated tax") }}
       {% if is_superuser %}
       · <a href="/dashboard/pnl?year={{ year }}">{{ _("Full statement →") }}</a>
       {% endif %}
@@ -177,10 +177,12 @@
         <div class="export-card-title">{{ _("Suppliers & customers") }}</div>
         <div class="export-card-desc">{{ _("View contacts, VAT numbers, and linked invoices.") }}</div>
       </a>
+      {% if not sole_proprietor %}
       <a href="/dashboard/tax-advice?year={{ year }}" class="export-card">
         <div class="export-card-title">{{ _("Tax advice") }}</div>
         <div class="export-card-desc">{{ _("Plain-language recommendations and tax decisions for {year}.", year=year) }}</div>
       </a>
+      {% endif %}
       <a href="/dashboard/explications" class="export-card">
         <div class="export-card-title">{{ _("User guide") }}</div>
         <div class="export-card-desc">{{ _("Step-by-step help and glossary of Belgian accounting terms.") }}</div>

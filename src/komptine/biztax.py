@@ -19,6 +19,7 @@ from decimal import ROUND_HALF_UP, ROUND_UP, Decimal, InvalidOperation
 from typing import TYPE_CHECKING
 
 from komptine.branding import display_name
+from komptine.company import require_corporate
 from komptine.db import Connection, OperationalError, sql_money_sum
 from komptine.i18n import M_
 
@@ -2201,6 +2202,7 @@ def compute_fiscal_tax(
     cache_key = ("fiscal", year, end_date)
     if cache_key in _cache:
         return _cache[cache_key]
+    require_corporate(conn)
 
     from komptine.reports import (
         _BASKET_RATE_ABOVE,
@@ -2539,6 +2541,7 @@ def compute_tax_return(conn: Connection, year: int) -> TaxReturn:
     """
     from komptine.reports import profit_and_loss
 
+    require_corporate(conn)
     # A stub year inside a merged exercise ends no exercise: refuse it (the
     # dashboard/API redirect to the end year) rather than render a bogus
     # calendar-year return. Mirrors ``compute_fiscal_tax``'s own guard.
@@ -3384,6 +3387,7 @@ def save_enrolled_tax(
     réclamation deadline; ``borne_amount`` sizes the write-off overlay when
     the sum actually borne differs from the enrolled figure.
     """
+    require_corporate(conn)
     try:
         amt = Decimal(str(amount)).quantize(_Q)
     except InvalidOperation as exc:
@@ -3523,6 +3527,7 @@ def post_tax_write_off(
     from komptine.audit import log_audit
     from komptine.journal import JournalEntryLine, create_journal_entry
 
+    require_corporate(conn)
     username = str(username or "").strip()
     if not username:
         raise ValueError("post_tax_write_off requires a username")
@@ -3630,6 +3635,7 @@ def delete_tax_write_off(conn: Connection, year: int, *, username: str, reason: 
     from komptine.audit import log_audit
     from komptine.journal import delete_journal_entry
 
+    require_corporate(conn)
     username = str(username or "").strip()
     if not username:
         raise ValueError("delete_tax_write_off requires a username")
@@ -4400,7 +4406,9 @@ def _delete_filing_section(
 
     who, why = require_audit_identity(f"removing {section}", username=username, reason=reason)
     # Assessments are a separate register and can arrive after filing.
-    if section != ENROLLED_TAX_SECTION:
+    if section == ENROLLED_TAX_SECTION:
+        require_corporate(conn)
+    else:
         check_biztax_not_filed(conn, year)
     previous = load_biztax_filing_data(conn, year, section)
     if previous is None:

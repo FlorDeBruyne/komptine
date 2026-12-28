@@ -27,7 +27,7 @@ human's reply you can work alone. Adapt the language (French, Dutch, English) to
 
 | Batch | Question | Options |
 |---|---|---|
-| Company | Legal form? | SRL/BV · SA/NV · SC/CV · SNC/VOF or SComm/CommV · other |
+| Company | Legal form? | SRL/BV · SA/NV · SC/CV · SNC/VOF or SComm/CommV · sole proprietor (PP) · other |
 | | For an SNC/VOF or SComm/CommV: are all the partners with unlimited liability individuals? | yes · no, at least one is a company |
 | | Does the financial year follow the calendar year? | yes · no (first year longer than 12 months) · no (other) |
 | | How does the company file its VAT today? | quarterly returns · monthly returns · partly exempt (pro-rata deduction) · no periodic return (franchise or exempt) |
@@ -46,6 +46,11 @@ human's reply you can work alone. Adapt the language (French, Dutch, English) to
 | Tax and expectations | Tax losses or investment deductions carried forward? | yes · no · don't know |
 | | Shares issued under the VVPRbis regime? | yes · no · don't know |
 | | What do you expect? (multi-select) | books · VAT check · annual accounts · tax return figures · tax advice |
+
+For a sole proprietor, skip the questions about corporate officers, shareholdings,
+dividends and corporate tax. Ask about owner contributions, drawings and the documented
+business share of mixed expenses. Explain that the handover covers the books and applicable
+VAT work. The owner or accountant handles personal income tax.
 
 An SNC/VOF or SComm/CommV deposits its annual accounts with the National Bank only when it is
 not small (the size test of art. 1:24 CSA) **and** at least one partner with unlimited liability

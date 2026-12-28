@@ -4,6 +4,9 @@
 either corrected (when the facts are certain) or written down as a point for the human to confirm.
 The findings feed the tax advice (step 08) and the handover message (step 09).
 
+For PP, review [owner movements](05-match-and-book.md#owner-movements) and private shares.
+Skip corporate tax, directors and dividends. Take the findings straight to the handover.
+
 For each check: what to look for, the rule (with its legal basis), what to do. The amounts and
 rates below are those in force in 2025: check each for the year you keep.
 `uv run compta <slug> tax facts --year <year>` gives the ones komptine applies.

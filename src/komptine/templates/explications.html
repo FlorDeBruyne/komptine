@@ -17,7 +17,11 @@
 
 <p>{{ _("You do not need an accounting background to use {product}. Follow the five everyday steps below, and use the glossary whenever you encounter a Belgian accounting or tax term.", product=display_name()) }}</p>
 
-{% if not is_fiscaliste %}
+{% if sole_proprietor %}
+<div class="alert alert-info">
+  {{ _("These books show your business result before personal income tax. Prepare your personal tax return separately.") }}
+</div>
+{% elif not is_fiscaliste %}
 <div class="alert alert-info">
   {{ _("<strong>Looking for tax recommendations?</strong> Open <a href=\"/dashboard/tax-advice?year={year}\">Tax advice</a> for plain-language notes on what to optimize and decide for {year}.", year=year) }}
 </div>
@@ -48,11 +52,19 @@
   </li>
   <li>
     <strong>{{ _("Follow VAT and results") }}</strong> —
+    {% if sole_proprietor %}
+    {{ _("Check your profit and loss under <em>Financial statements</em> and any VAT due under <em>VAT</em>.") }}
+    {% else %}
     {{ _("Check your profit and loss under <em>Annual accounts</em>, and your quarterly VAT position under <em>VAT</em>. {product} prepares the figures and files; you (or your accountant) upload them on Intervat or BizTax.", product=display_name()) }}
+    {% endif %}
   </li>
   <li>
     <strong>{{ _("Close the year and export") }}</strong> —
+    {% if sole_proprietor %}
+    {{ _("Review adjustments in <em>Year End</em>, close the books and download the Excel workbook from <em>Exports &amp; filings</em> for your accountant.") }}
+    {% else %}
     {{ _("At year end, check <em>Year End</em> for adjustments and closing, review <em>Corporate tax</em> and <em>Tax advice</em>, and download your NBB annual accounts or Excel workbook from <em>Exports &amp; filings</em>.") }}
+    {% endif %}
   </li>
 </ol>
 
@@ -77,10 +89,12 @@
     <dt style="font-weight:600;color:var(--ink)">{{ _("Belgian VAT grids &amp; reverse charge") }}</dt>
     <dd style="margin:2px 0 0;color:var(--ink-2)">{{ _("Belgian VAT returns group amounts into numbered boxes: <strong>81</strong> (goods), <strong>82</strong> (services), <strong>83</strong> (equipment / fixed assets), <strong>01/02/03</strong> (sales at 6%/12%/21%), <strong>54</strong> (VAT collected on sales), and <strong>59</strong> (VAT paid on purchases you can reclaim). For EU suppliers without Belgian VAT (<strong>86/87/88</strong> — reverse charge), VAT is declared and reclaimed in the same return so the net cash effect is usually zero.") }}</dd>
   </div>
+  {% if not sole_proprietor %}
   <div>
     <dt style="font-weight:600;color:var(--ink)">{{ _("Disallowed expenses (DNA)") }}</dt>
     <dd style="margin:2px 0 0;color:var(--ink-2)">{{ _("Some business costs are only partly tax-deductible in Belgium (for example restaurant meals, certain car expenses, or fines). The non-deductible share is added back to your profit when calculating corporate income tax.") }}</dd>
   </div>
+  {% endif %}
   <div>
     <dt style="font-weight:600;color:var(--ink)">{{ _("Fixed assets &amp; depreciation") }}</dt>
     <dd style="margin:2px 0 0;color:var(--ink-2)">{{ _("Larger purchases used over several years (computers, furniture, vehicles) are spread as an expense over their useful life (e.g. 3 or 5 years) rather than expensed all at once.") }}</dd>
@@ -93,10 +107,12 @@
     <dt style="font-weight:600;color:var(--ink)">{{ _("Journal codes (ACH, VEN, FIN, OD, OUV)") }}</dt>
     <dd style="margin:2px 0 0;color:var(--ink-2)">{{ _("Standard Belgian bookkeeping categories: <strong>ACH</strong> = Purchases, <strong>VEN</strong> = Sales, <strong>FIN</strong> = Bank &amp; financial movements, <strong>OD</strong> = Manual adjustments, <strong>OUV</strong> = Opening balances from the prior year.") }}</dd>
   </div>
+  {% if not sole_proprietor %}
   <div>
     <dt style="font-weight:600;color:var(--ink)">{{ _("NBB Annual Accounts &amp; BizTax") }}</dt>
     <dd style="margin:2px 0 0;color:var(--ink-2)">{{ _("Once a year, Belgian companies file their annual accounts with the National Bank of Belgium (NBB/BNB) and their corporate tax return on BizTax. {product} prepares the files and fill sheet — it never submits anything automatically on your behalf.", product=display_name()) }}</dd>
   </div>
+  {% endif %}
 </dl>
 
 </div>

@@ -19,6 +19,8 @@ from collections.abc import Collection
 from dataclasses import dataclass, replace
 from decimal import Decimal
 
+from komptine.accounts import SOLE_PROPRIETOR_ACCOUNT
+from komptine.company import is_sole_proprietor
 from komptine.db import Connection, OperationalError, Row
 from komptine.exceptions import (
     AccountInactiveError,
@@ -832,7 +834,10 @@ def _exact_amount_subset(
 
 # The lines VAT expansion may rewrite: a bank entry's counterpart lines (all but
 # the bank leg) and, for an OD entry carrying entry_document_links, its class 6/7
-# lines.  Shared by the ledger-wide split detection and the entry-scoped share
+# lines (plus the sole proprietor's owner account 109 on PP books, so an unpaid or
+# manual OD purchase split between a professional expense and 109 — or booked
+# wholly to 109 — keeps the private share at 0% VAT deduction just like a bank
+# split).  Shared by the ledger-wide split detection and the entry-scoped share
 # lookup below so the two can never disagree about what an expandable line is.
 _EXPANDABLE_LINES_SQL = (
     "SELECT je.id AS entry_id, jel.id AS line_id, jel.account_code, "
@@ -853,12 +858,46 @@ _EXPANDABLE_LINES_SQL = (
 )
 
 
+_UNSET = object()
+
+
+def _od_expandable_account_sql(
+    conn: Connection, owner_account: str | None | object = _UNSET
+) -> str:
+    owner = (
+        (SOLE_PROPRIETOR_ACCOUNT if is_sole_proprietor(conn) else None)
+        if owner_account is _UNSET
+        else owner_account
+    )
+    if owner is not None:
+        return f"(substr(jel.account_code, 1, 1) IN ('6', '7') OR jel.account_code = '{owner}')"
+    return "substr(jel.account_code, 1, 1) IN ('6', '7')"
+
+
+def _expandable_lines_sql(conn: Connection, owner_account: str | None | object = _UNSET) -> str:
+    owner = (
+        (SOLE_PROPRIETOR_ACCOUNT if is_sole_proprietor(conn) else None)
+        if owner_account is _UNSET
+        else owner_account
+    )
+    if owner is None:
+        return _EXPANDABLE_LINES_SQL
+    return _EXPANDABLE_LINES_SQL.replace(
+        "substr(jel.account_code, 1, 1) IN ('6', '7')",
+        _od_expandable_account_sql(conn, owner),
+    )
+
+
 def _read_expandable_lines(
-    conn: Connection, where: str, params: list
+    conn: Connection,
+    where: str,
+    params: list,
+    *,
+    owner_account: str | None | object = _UNSET,
 ) -> dict[int, list[tuple[int, str, Decimal]]]:
     """Expandable lines matching *where*, as ``(line id, account, |amount|)``."""
     rows = conn.execute(
-        f"WITH expandable AS ({_EXPANDABLE_LINES_SQL}) "
+        f"WITH expandable AS ({_expandable_lines_sql(conn, owner_account)}) "
         "SELECT entry_id, line_id, account_code, debit, credit FROM expandable "
         f"WHERE {where} ORDER BY entry_id, line_id",
         params,
@@ -879,7 +918,7 @@ def expandable_line_entry_ids(conn: Connection, where: str, params: list) -> lis
     capped account — without duplicating the definition of an expandable line.
     """
     rows = conn.execute(
-        f"WITH expandable AS ({_EXPANDABLE_LINES_SQL}) "
+        f"WITH expandable AS ({_expandable_lines_sql(conn)}) "
         f"SELECT DISTINCT entry_id FROM expandable WHERE {where} ORDER BY entry_id",
         params,
     ).fetchall()
@@ -971,17 +1010,23 @@ def split_entry_document_weights(
 
 
 def _split_entry_document_weights(
-    conn: Connection, entry_ids: list[int] | None
+    conn: Connection,
+    entry_ids: list[int] | None,
+    *,
+    owner_account: str | None | object = _UNSET,
 ) -> dict[tuple[int, str], Decimal]:
     if entry_ids is None:
         lines = _read_expandable_lines(
             conn,
             "entry_id IN (SELECT entry_id FROM expandable GROUP BY entry_id HAVING COUNT(*) > 1)",
             [],
+            owner_account=owner_account,
         )
     else:
         marks = ",".join("?" * len(entry_ids))
-        lines = _read_expandable_lines(conn, f"entry_id IN ({marks})", entry_ids)
+        lines = _read_expandable_lines(
+            conn, f"entry_id IN ({marks})", entry_ids, owner_account=owner_account
+        )
         lines = {eid: rows for eid, rows in lines.items() if len(rows) > 1}
     if not lines:
         return {}
@@ -1097,11 +1142,15 @@ def _mixed_credit_info(
 
 
 def _read_signed_expandable_lines(
-    conn: Connection, where: str, params: list
+    conn: Connection,
+    where: str,
+    params: list,
+    *,
+    owner_account: str | None | object = _UNSET,
 ) -> dict[int, list[tuple[int, str, bool, Decimal]]]:
     """Expandable lines matching *where*, as ``(line id, account, is_debit, |amount|)``."""
     rows = conn.execute(
-        f"WITH expandable AS ({_EXPANDABLE_LINES_SQL}) "
+        f"WITH expandable AS ({_expandable_lines_sql(conn, owner_account)}) "
         "SELECT entry_id, line_id, account_code, debit, credit FROM expandable "
         f"WHERE {where} ORDER BY entry_id, line_id",
         params,
@@ -1432,11 +1481,14 @@ def expand_entries_vat(
     entries: list[JournalEntry],
 ) -> list[JournalEntry]:
     """Expand VAT lines for a list of journal entries."""
+    if not entries:
+        return []
     atoms_by_entry: dict[int, list[VatExpansionAtom]] = {}
     line_ids: dict[int, list[int]] = {}
+    policy = load_company_vat_policy(conn)
     # The atom query binds the selection once per UNION branch.
     for batch in _batched(sorted({entry.id for entry in entries}), _ID_BATCH // 3):
-        atoms = _vat_expansion_atoms(conn, None, None, True, batch)
+        atoms = _vat_expansion_atoms(conn, None, None, True, batch, policy=policy)
         if not atoms:
             continue
         for atom in atoms:
@@ -1606,6 +1658,7 @@ def _vat_expansion_rows(
     entry_ids: list[int] | None,
     *,
     vat_line_ids: list[int] | None = None,
+    owner_account: str | None | object = _UNSET,
 ) -> list[Row]:
     """Fetch the selected postings or the instalments of selected invoices."""
     base_where = "WHERE 1=1"
@@ -1733,7 +1786,7 @@ def _vat_expansion_rows(
         "JOIN documents d ON d.id = edl.document_id AND d.is_void = 0 "
         "JOIN document_vat_lines dvl ON dvl.document_id = d.id "
         f"{base_where}{edl_clause} "
-        "AND substr(jel.account_code, 1, 1) IN ('6', '7')"
+        f"AND {_od_expandable_account_sql(conn, owner_account)}"
         ")",
         base_params
         + direct_params
@@ -1752,16 +1805,22 @@ def _vat_expansion_atoms(
     to_date: str | None,
     exclude_ouv: bool,
     entry_ids: list[int] | None,
+    *,
+    policy=None,
 ) -> list[VatExpansionAtom]:
-    rows = _vat_expansion_rows(conn, from_date, to_date, exclude_ouv, entry_ids)
+    if policy is None:
+        policy = load_company_vat_policy(conn)
+    owner = policy.owner_account
+    rows = _vat_expansion_rows(
+        conn, from_date, to_date, exclude_ouv, entry_ids, owner_account=owner
+    )
     if not rows:
         return []
 
-    policy = load_company_vat_policy(conn)
-    vat_overrides = load_vat_deductibility_overrides(conn)
+    vat_overrides = load_vat_deductibility_overrides(conn, policy=policy)
     # Split entries apportion the document between their postings. The weights
     # for sibling payments are needed even in a view of one instalment.
-    weights = _split_entry_document_weights(conn, entry_ids)
+    weights = _split_entry_document_weights(conn, entry_ids, owner_account=owner)
     selected = set(entry_ids or [])
     if selected and (not policy.always_deductible or vat_overrides):
         lines = {
@@ -1781,7 +1840,13 @@ def _vat_expansion_atoms(
         # requests a single entry or the invoice spans two rendering batches.
         for line_ids in _batched(sorted({line_id for line_id, _ in lines}), _ID_BATCH // 3):
             siblings = _vat_expansion_rows(
-                conn, from_date, to_date, exclude_ouv, None, vat_line_ids=line_ids
+                conn,
+                from_date,
+                to_date,
+                exclude_ouv,
+                None,
+                vat_line_ids=line_ids,
+                owner_account=owner,
             )
             extra = [
                 r
@@ -1789,7 +1854,7 @@ def _vat_expansion_atoms(
                 if r["entry_id"] not in selected and (r["dvl_id"], r["recognition_date"]) in lines
             ]
             for batch in _batched(sorted({r["entry_id"] for r in extra})):
-                weights.update(_split_entry_document_weights(conn, batch))
+                weights.update(_split_entry_document_weights(conn, batch, owner_account=owner))
             rows.extend(extra)
 
     from komptine.year_close import legacy_credit_note_years
@@ -1814,7 +1879,9 @@ def _vat_expansion_atoms(
         for batch in _batched(mixed_entry_ids):
             marks = ",".join("?" * len(batch))
             signed_lines.update(
-                _read_signed_expandable_lines(conn, f"entry_id IN ({marks})", batch)
+                _read_signed_expandable_lines(
+                    conn, f"entry_id IN ({marks})", batch, owner_account=owner
+                )
             )
         for row in rows:
             doc_id = row["document_id"]

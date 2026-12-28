@@ -1,5 +1,7 @@
 # 08 — Tax advice
 
+For a sole proprietor (PP), skip this step and go to [handover](09-handover.md).
+
 **Goal:** a short, concrete tax advice for the company, built from its own figures, shown in the
 dashboard next to the books: what is at risk, what can be optimised, what to decide and when. It is
 a starting point for the human and their accountant, never a guarantee.

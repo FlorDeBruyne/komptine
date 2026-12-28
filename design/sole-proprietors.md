@@ -1,0 +1,49 @@
+# Sole proprietors
+
+The workspace belongs to one business. `company.legal_form_setting` maps PP, EI,
+eenmanszaak and sole-proprietor to `legal_form=pp`. A natural person has no CBSO
+model or code. Using the partnership exemption would still derive corporate tax
+and require an annual approval. Existing books, including an unspecified legal
+form, keep their previous behaviour.
+
+The [National Bank's filing list](https://www.nbb.be/en/central-balance-sheet-office/preparation-and-filing/who-must-file/belgian-companies)
+excludes sole proprietors. [Business Belgium](https://business.belgium.be/manage-a-business/move-or-change-your-business/change-the-form-of-your-company)
+explains the personal income tax regime. The [275F instructions](https://finances.belgium.be/sites/default/files/Toelichtingen-biztax/121-275-f-explications-2025.pdf)
+apply art. 307 §1/2 CIR92 to corporate taxpayers. The [CSA alarm-bell checks](https://www.cnc-cbn.be/fr/avis/analyse-au-regard-du-droit-des-comptes-annuels-de-la-procedure-de-sonnette-dalarme-sous-le-0)
+under arts. 5:153 and 7:228 concern companies.
+
+## Result and closing
+
+`company.is_sole_proprietor` selects the ordinary P&L without invoking the fiscal
+engine, its filed provision overrides or prior-year adjustments. The result carries
+forward without a synthetic 670 expense or 450 liability. Real journal lines remain
+visible. `require_corporate` guards corporate filing and tax paths. The shared
+start date still identifies a first year of activity.
+
+Doctor keeps the opening, invoices, stock, provisions, doubtful customers, audit,
+handover and applicable VAT checks. Corporate advice is inapplicable. The accounting
+snapshot can close and reopen without a filing marker. No IPP/PB calculation is
+implied by a zero corporate tax amount.
+
+Changing the form across this boundary can change past results. The identity
+writer protects active snapshots, annual filings, imported comparatives, 275F
+filings, booked VAT write-offs and VAT returns affected by linked owner movements. Withdraw a mistaken
+partnership decision first. Before returning to a corporate form, clear PP
+provisions and outstanding write-down decisions that lack a corporate tax
+treatment. A tax decision cannot be inferred from its absence. Incorporation
+starts a new workspace.
+
+## Owner movements
+
+The default chart seeds `109` as equity only for PP. A debit reduces owner equity
+even when it makes the balance negative. This is a bookkeeping convention. It
+does not convert an existing current account or create a synthetic expense.
+
+For PP only, the VAT policy supplies a permanent zero deduction for exactly
+`109`. Private use is outside the taxable use that gives a right to deduct
+(art. 45 §1 CTVA). In a bank or document-linked OD split, the private gross
+share stays in the denominator of the invoice's weighted rate. Only a business
+purchase account can decide the purchase grid. A fully private payment or OD
+booking cannot inherit a supplier's normal deduction. An unlinked adjustment
+has no invoice share and therefore does not change VAT. See
+[step 05](../docs/playbook/05-match-and-book.md#owner-movements) for examples.

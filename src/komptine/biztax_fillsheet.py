@@ -1443,7 +1443,11 @@ def linked_company_connection(conn, year: int):
     import os
 
     from komptine.biztax import load_linked_companies
+    from komptine.company import is_sole_proprietor
 
+    if is_sole_proprietor(conn):
+        yield None
+        return
     decision = load_linked_companies(conn, year)
     if decision is None or not decision.linked or not os.environ.get("INTERCOMPANY_DB_URL"):
         yield None
