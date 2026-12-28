@@ -1146,3 +1146,49 @@ def test_the_meeting_s_date_is_no_work_of_step_07(books, monkeypatch, missing, t
         assert "approval_date" not in accounts[0] and "identification.court" in accounts[0]
     info = [m for m in _messages(step, "info") if "approval date" in m]
     assert len(info) == 1 and "annual-accounts.html?year=2025" in info[0]
+
+
+def test_a_small_equipment_vat_assessment_changes_the_books_fingerprint(books):
+    """The assessment decides whether a grid 81/82 line stands: a handover is outdated by it."""
+    from komptine.fixed_assets import add_asset, set_vat_capital_good_assessment
+
+    conn = books.conn
+    _opening(conn, "2025-01-01")
+    _register_bank(conn)
+    _tx(conn, 1, "2025-03-01", "-726.00", book_to="2400")
+    asset = add_asset(
+        conn, "Chairs", "2400", "6302", "2409", "2025-03-01", "726.00", 3, bank_transaction_id=1
+    )
+    before = books_fingerprint(conn, 2025, "09")
+
+    set_vat_capital_good_assessment(
+        conn, asset, "Chairs at 600 excl. VAT each", "600.00", username="t", reason="below"
+    )
+
+    assert books_fingerprint(conn, 2025, "09") != before
+
+
+def test_the_assessment_enters_the_fingerprint_only_while_one_is_recorded(books):
+    """No assessment: the digest is the one an older komptine computed, so marks stand after
+    an upgrade. Recording, editing and withdrawing one each move it; withdrawing restores it."""
+    from komptine.doctor import _COVERED_WHEN_PRESENT
+    from komptine.fixed_assets import add_asset, set_vat_capital_good_assessment
+
+    assert "fixed_asset_vat_assessments" in _COVERED_WHEN_PRESENT
+    conn = books.conn
+    _opening(conn, "2025-01-01")
+    _register_bank(conn)
+    _tx(conn, 1, "2025-03-01", "-726.00", book_to="2400")
+    asset = add_asset(
+        conn, "Chairs", "2400", "6302", "2409", "2025-03-01", "726.00", 3, bank_transaction_id=1
+    )
+    plain = books_fingerprint(conn, 2025, "09")
+
+    def record(text, cost):
+        set_vat_capital_good_assessment(conn, asset, text, cost, username="t", reason="r")
+        return books_fingerprint(conn, 2025, "09")
+
+    recorded = record("Chairs at 600 each", "600.00")
+    edited = record("Chairs at 650 each", "650.00")
+    assert len({plain, recorded, edited}) == 3
+    assert record(None, None) == plain

@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import csv
 import logging
+import re
 from collections.abc import Collection
 from dataclasses import dataclass, replace
 from datetime import date as _date
@@ -88,6 +89,10 @@ class FixedAsset:
     #: not a car. Its depreciation is then capped at that vehicle's art. 66
     #: CIR92 rate (BizTax 1205) — see :func:`komptine.vehicles.set_asset_vehicle`.
     vehicle_id: str | None = None
+    #: Reasoned statement that the asset is below the VAT capital-good threshold, and the
+    #: unit cost (excl. VAT) it rests on: grid 81/82 is then accepted on its documents.
+    vat_capital_good_assessment: str | None = None
+    vat_unit_cost_excl_vat: Decimal | None = None
 
     @property
     def net_acquisition_cost(self) -> Decimal:
@@ -401,6 +406,73 @@ def set_deduction_attestation(
         conn.commit()
 
 
+def set_vat_capital_good_assessment(
+    conn: Connection,
+    asset_id: int,
+    assessment: str | None,
+    unit_cost: Decimal | str | None,
+    *,
+    username: str,
+    reason: str,
+    _commit: bool = True,
+) -> None:
+    """Record or withdraw the small-equipment VAT assessment of a register asset.
+
+    The assessment (a reasoned statement and the unit cost excl. VAT, below 1000.00) lets
+    grid 81/82 stand on the asset's bank-linked documents; ``None``/``None`` withdraws it.
+    It is a VAT position, so ``username`` and ``reason`` are mandatory and the change is
+    audited. The result must leave the linked documents acceptable: recording one on an
+    asset with a unit cost above the threshold, or withdrawing one while grid 81/82 stands,
+    is refused. Like the Cadre VI fields it is editable on a closed-year asset: it moves no
+    balance, only whether a document's grid is accepted.
+    """
+    from komptine.audit import log_audit, require_audit_identity
+
+    username, reason = require_audit_identity(
+        "set_vat_capital_good_assessment", username=username, reason=reason
+    )
+    asset = get_asset(conn, asset_id)
+    if asset is None:
+        raise KomptineError(f"Fixed asset {asset_id} not found")
+    text, cost = _validated_vat_assessment(assessment, unit_cost)
+    if text is not None and asset.bank_transaction_id is None:
+        raise ValidationError(
+            "vat_capital_good_assessment applies to the documents linked through the bank "
+            "transaction: link the asset to one first"
+        )
+    if asset.bank_transaction_id is not None:
+        _assert_fixed_asset_vat_classification(
+            conn, asset.bank_transaction_id, small_equipment_assessed=text is not None
+        )
+    conn.execute(
+        "UPDATE fixed_assets SET vat_capital_good_assessment = ?, vat_unit_cost_excl_vat = ? "
+        "WHERE id = ?",
+        (text, None if cost is None else str(cost), asset_id),
+    )
+    log_audit(
+        conn,
+        username,
+        "update",
+        "fixed_asset",
+        asset_id,
+        {
+            "vat_capital_good_assessment": {
+                "old": asset.vat_capital_good_assessment,
+                "new": text,
+            },
+            "vat_unit_cost_excl_vat": {
+                "old": None
+                if asset.vat_unit_cost_excl_vat is None
+                else str(asset.vat_unit_cost_excl_vat),
+                "new": None if cost is None else str(cost),
+            },
+            "reason": {"new": reason},
+        },
+    )
+    if _commit:
+        conn.commit()
+
+
 @dataclass(frozen=True)
 class DisposalProceeds:
     """The price one disposed asset fetched, excluding VAT, and its evidence."""
@@ -505,6 +577,11 @@ def _opt(row: Row, column: str) -> str | None:
         return None
 
 
+def _opt_decimal(row: Row, column: str) -> Decimal | None:
+    value = _opt(row, column)
+    return None if value is None else Decimal(str(value))
+
+
 def _row_to_asset(row: Row) -> FixedAsset:
     return FixedAsset(
         id=row["id"],
@@ -532,6 +609,8 @@ def _row_to_asset(row: Row) -> FixedAsset:
         deduction_attestation=_opt(row, "deduction_attestation"),
         recoverable_vat_override=_override_from_row(row),
         vehicle_id=_opt(row, "vehicle_id"),
+        vat_capital_good_assessment=_opt(row, "vat_capital_good_assessment"),
+        vat_unit_cost_excl_vat=_opt_decimal(row, "vat_unit_cost_excl_vat"),
     )
 
 
@@ -876,9 +955,30 @@ def _inject_recoverable_vat(
     ]
 
 
+#: A purchase whose customary commercial unit costs LESS than this, excl. VAT, is not a VAT
+#: capital good (« n'atteint pas 1.000 euro »: Ministerial Decree no. 1 of 2 September 1980
+#: art. 1, 1° as amended on 4 December 2013; VAT RD no. 3 art. 6). 1000.00 itself is one.
+VAT_CAPITAL_GOOD_THRESHOLD = Decimal("1000.00")
+
+#: The grids a reasoned small-equipment assessment lets stand beside 83 and the non-VAT ones.
+_SMALL_EQUIPMENT_GRIDS = frozenset({"81", "82"})
+
+
+def _accepted_grids(small_equipment_assessed: bool) -> set[str]:
+    """The grids a capitalised asset's documents may carry, with or without an assessment."""
+    from komptine.vat import NON_VAT_GRIDS
+
+    accepted = {"83"} | set(NON_VAT_GRIDS)
+    if small_equipment_assessed:
+        accepted |= _SMALL_EQUIPMENT_GRIDS
+    return accepted
+
+
 def fixed_asset_vat_grid_violations(
     conn: Connection,
     bank_transaction_id: int,
+    *,
+    small_equipment_assessed: bool = False,
 ) -> list[tuple[str, str | None]]:
     """VAT lines on the linked document(s) that are mis-classified for a capital good.
 
@@ -890,13 +990,16 @@ def fixed_asset_vat_grid_violations(
     reverse-charge regime grids (86/87/88/45), or an unclassified NULL grid —
     is wrong for a capitalised asset.
 
+    Capitalising in the books is not the VAT capital-good test: with
+    ``small_equipment_assessed`` (a recorded assessment that the customary unit costs at
+    strictly below ``VAT_CAPITAL_GOOD_THRESHOLD`` excl. VAT) grids 81 and 82 are accepted too.
+    Reverse-charge grids and an unclassified NULL grid stay refused.
+
     Returns ``[(document_id, vat_grid_code), ...]`` for each offending VAT line
     on documents linked to ``bank_transaction_id`` through allocations. Returns
     an empty list when no document is linked (the link is optional).
     """
-    from komptine.vat import NON_VAT_GRIDS
-
-    accepted = {"83"} | set(NON_VAT_GRIDS)
+    accepted = _accepted_grids(small_equipment_assessed)
     rows = conn.execute(
         "SELECT d.id AS document_id, dvl.vat_grid_code "
         "FROM allocations a "
@@ -908,6 +1011,61 @@ def fixed_asset_vat_grid_violations(
     return [
         (r["document_id"], r["vat_grid_code"]) for r in rows if r["vat_grid_code"] not in accepted
     ]
+
+
+def _assert_booking_is_the_assets_own(
+    conn: Connection,
+    bank_transaction_id: int,
+    asset_account: str,
+    cost: Decimal,
+) -> None:
+    """Refuse a bank link whose booking is not this asset's gross debit.
+
+    ``acquisition_cost`` is the GROSS (VAT-inclusive) booked amount; the recoverable input
+    VAT is netted into the depreciable base at read time (net = cost - recoverable VAT). A
+    caller passing the *net* figure would get a base short by the recoverable VAT, and a
+    booking made to an expense account (Dr 6120 / Cr bank) would put the same cost in the
+    P&L twice: as that expense and as the asset's depreciation. So the transaction must
+    exist, and when it is booked, its net debit on ``asset_account`` must equal the cost
+    within 0.01. A transaction with no journal entry yet is the only one with nothing to
+    compare (booking it to the asset account later is what registers it).
+    """
+    if (
+        conn.execute(
+            "SELECT 1 FROM bank_transactions WHERE id = ?", (bank_transaction_id,)
+        ).fetchone()
+        is None
+    ):
+        raise ValidationError(f"bank transaction {bank_transaction_id} does not exist")
+    entry = conn.execute(
+        "SELECT id FROM journal_entries WHERE bank_transaction_id = ?", (bank_transaction_id,)
+    ).fetchone()
+    if entry is None:
+        return
+    booked = conn.execute(
+        f"SELECT COALESCE({sql_money_sum('debit', minus='credit')}, 0) "
+        "FROM journal_entry_lines WHERE entry_id = ? AND account_code = ?",
+        (entry["id"], asset_account),
+    ).fetchone()[0]
+    booked = Decimal(str(booked)).quantize(Decimal("0.01"))
+    if abs(cost - booked) > Decimal("0.01"):
+        debited = ", ".join(
+            r["account_code"]
+            for r in conn.execute(
+                "SELECT DISTINCT account_code FROM journal_entry_lines "
+                "WHERE entry_id = ? AND CAST(debit AS REAL) > 0 ORDER BY account_code",
+                (entry["id"],),
+            )
+        )
+        raise ValidationError(
+            f"acquisition_cost {cost} does not match the gross amount booked "
+            f"to {asset_account} for bank transaction {bank_transaction_id} "
+            f"({booked}); the booking debits {debited or 'nothing'}, and "
+            f"registering it would count the cost twice. Pass the gross (VAT-inclusive) "
+            f"booked amount on the account the booking debits; the recoverable VAT is "
+            f"netted into the depreciable base automatically. (For an ex-VAT cost, "
+            f"register without a bank_transaction_id.)"
+        )
 
 
 def _assert_one_asset_per_booking(
@@ -949,13 +1107,84 @@ def _assert_one_asset_per_booking(
     )
 
 
+_PLAIN_AMOUNT = re.compile(r"[0-9]+(\.[0-9]{1,2})?")
+
+
+def _plain_unit_cost(unit_cost: object) -> Decimal:
+    """A unit cost as a ``Decimal`` to the cent: a ``Decimal`` or a plain decimal string only.
+
+    A float, an int or a bool, scientific notation and more than two decimals are refused,
+    so the stored value is exactly the one the human or agent stated.
+    """
+    if isinstance(unit_cost, Decimal):
+        exponent = unit_cost.as_tuple().exponent
+        if not unit_cost.is_finite() or not isinstance(exponent, int) or not -2 <= exponent <= 0:
+            raise ValidationError(
+                f"vat_unit_cost_excl_vat must have at most two decimals: {unit_cost!r}"
+            )
+        value = unit_cost
+    elif isinstance(unit_cost, str) and _PLAIN_AMOUNT.fullmatch(unit_cost):
+        value = Decimal(unit_cost)
+    else:
+        raise ValidationError(
+            "vat_unit_cost_excl_vat must be a Decimal or a plain decimal string with at "
+            f"most two decimals (no float, integer or scientific notation): {unit_cost!r}"
+        )
+    return value.quantize(Decimal("0.01"))
+
+
+def _validated_vat_assessment(
+    assessment: str | None, unit_cost: Decimal | str | None
+) -> tuple[str | None, Decimal | None]:
+    """The small-equipment assessment, checked: both parts or neither, text, unit cost in range.
+
+    Returns ``(None, None)`` when none is recorded.
+    """
+    if assessment is None and unit_cost is None:
+        return None, None
+    text = assessment.strip() if isinstance(assessment, str) else ""
+    if not text:
+        raise ValidationError(
+            "vat_capital_good_assessment must be a reasoned statement (not blank) when a "
+            "vat_unit_cost_excl_vat is given, and the reverse"
+        )
+    if unit_cost is None:
+        raise ValidationError(
+            "vat_unit_cost_excl_vat is required with a vat_capital_good_assessment"
+        )
+    cost = _plain_unit_cost(unit_cost)
+    if cost <= Decimal("0"):
+        raise ValidationError("vat_unit_cost_excl_vat must be > 0")
+    if cost >= VAT_CAPITAL_GOOD_THRESHOLD:
+        raise ValidationError(
+            f"vat_unit_cost_excl_vat {cost} does not stay below {VAT_CAPITAL_GOOD_THRESHOLD} "
+            "(the VAT capital-good threshold per customary commercial unit): this is a "
+            "capital good, classify its VAT lines as grid 83"
+        )
+    return text, cost
+
+
 def _assert_fixed_asset_vat_classification(
     conn: Connection,
     bank_transaction_id: int,
+    *,
+    small_equipment_assessed: bool = False,
 ) -> None:
     """Raise :class:`ValidationError` if a linked document's VAT lines are not
-    classified as grid 83 (capital goods). No-op when no document is linked."""
-    violations = fixed_asset_vat_grid_violations(conn, bank_transaction_id)
+    classified as grid 83 (capital goods), unless a recorded small-equipment assessment
+    lets 81/82 stand. No-op when no document is linked."""
+    _raise_grid_violations(
+        bank_transaction_id,
+        fixed_asset_vat_grid_violations(
+            conn, bank_transaction_id, small_equipment_assessed=small_equipment_assessed
+        ),
+    )
+
+
+def _raise_grid_violations(
+    bank_transaction_id: int, violations: list[tuple[str, str | None]]
+) -> None:
+    """The refusal for ``violations`` (``(document_id, grid)`` pairs), if there are any."""
     if not violations:
         return
     detail = ", ".join(
@@ -967,8 +1196,84 @@ def _assert_fixed_asset_vat_classification(
         f"Fixed asset linked to bank transaction {bank_transaction_id} has "
         f"document VAT lines not classified as grid 83 (capital goods): "
         f"{detail}. Re-classify these VAT lines as grid 83 (or a non-VAT grid "
-        f"if the purchase carries no reclaimable VAT) before registering the asset."
+        f"if the purchase carries no reclaimable VAT) before registering the asset. "
+        f"Small equipment below {VAT_CAPITAL_GOOD_THRESHOLD} excl. VAT per customary "
+        f"commercial unit is not a VAT capital good: record a reasoned "
+        f"vat_capital_good_assessment with its vat_unit_cost_excl_vat to keep grid 81/82 "
+        f"(never for reverse-charge or unclassified lines)."
     )
+
+
+def _live_assets_on_transaction(conn: Connection, bank_transaction_id: int) -> list[Row]:
+    return conn.execute(
+        "SELECT id, vat_capital_good_assessment FROM fixed_assets "
+        "WHERE bank_transaction_id = ? AND is_void = 0",
+        (bank_transaction_id,),
+    ).fetchall()
+
+
+def _refuse_while_assessed(assets: list[Row], bank_transaction_id: int, action: str) -> None:
+    assessed = [a for a in assets if a["vat_capital_good_assessment"] is not None]
+    if assessed:
+        raise ValidationError(
+            f"{action}: fixed asset #{assessed[0]['id']} carries a "
+            f"vat_capital_good_assessment made for the documents of bank transaction "
+            f"{bank_transaction_id}. Withdraw the assessment and re-assess explicitly "
+            f"(PATCH /fixed-assets/{assessed[0]['id']}, set_vat_capital_good_assessment) "
+            f"once the documents are as they should be, instead of changing them under it."
+        )
+
+
+def check_documents_unchanged_under_assessment(
+    conn: Connection, bank_transaction_id: int, action: str
+) -> None:
+    """Refuse changing a bank transaction's allocated documents under a live assessment.
+
+    The assessment (``vat_capital_good_assessment``) was made for the documents the
+    transaction carried; unlinking one, or attaching another, leaves it stale. A void
+    asset holds nothing.
+    """
+    _refuse_while_assessed(
+        _live_assets_on_transaction(conn, bank_transaction_id), bank_transaction_id, action
+    )
+
+
+def check_document_attachable_to_assets(
+    conn: Connection, bank_transaction_id: int, document_id: str
+) -> None:
+    """Refuse attaching ``document_id`` to a payment whose live asset it would mis-classify.
+
+    With an assessment on the asset: refused outright (the document set changes under it).
+    Without: the document's VAT lines must fit the grid-83 rule, as at registration.
+    """
+    assets = _live_assets_on_transaction(conn, bank_transaction_id)
+    if not assets:
+        return
+    _refuse_while_assessed(assets, bank_transaction_id, f"attaching document {document_id} to it")
+    grids = [
+        (document_id, r["vat_grid_code"])
+        for r in conn.execute(
+            "SELECT vat_grid_code FROM document_vat_lines WHERE document_id = ?", (document_id,)
+        )
+    ]
+    _raise_grid_violations(
+        bank_transaction_id, [g for g in grids if g[1] not in _accepted_grids(False)]
+    )
+
+
+def check_vat_lines_fit_assets(
+    conn: Connection, document_id: str, new_grids: list[str | None]
+) -> None:
+    """Refuse new VAT grids on a document that a live asset's payment carries, when they
+    would break the grid rule for that asset (its own assessment considered)."""
+    for row in conn.execute(
+        "SELECT DISTINCT a.bank_transaction_id FROM allocations a WHERE a.document_id = ?",
+        (document_id,),
+    ).fetchall():
+        tx = row["bank_transaction_id"]
+        for asset in _live_assets_on_transaction(conn, tx):
+            accepted = _accepted_grids(asset["vat_capital_good_assessment"] is not None)
+            _raise_grid_violations(tx, [(document_id, g) for g in new_grids if g not in accepted])
 
 
 def _ensure_account(conn: Connection, code: str) -> None:
@@ -1051,8 +1356,17 @@ def add_asset(
     bank_transaction_id: int | None = None,
     deduction_category: str | None = None,
     deduction_attestation: str | None = None,
+    vat_capital_good_assessment: str | None = None,
+    vat_unit_cost_excl_vat: Decimal | str | None = None,
+    username: str | None = None,
 ) -> int:
     """Register a new fixed asset.  Returns the new asset ID.
+
+    ``vat_capital_good_assessment`` + ``vat_unit_cost_excl_vat`` record that the asset is
+    below the VAT capital-good threshold (a reasoned statement and the unit cost excl. VAT,
+    below 1000.00): grids 81/82 then stand on its bank-linked documents. They need a
+    ``bank_transaction_id`` and a ``username``: the registration is audited with them, in
+    the same commit. Without an assessment the grid-83 rule applies.
 
     ``prior_accumulated_depreciation`` is the accumulated depreciation already
     booked outside this system, as of the end of
@@ -1096,34 +1410,23 @@ def add_asset(
         require_corporate(conn)
     _validate_deduction_category(deduction_category)
 
+    assessment, unit_cost = _validated_vat_assessment(
+        vat_capital_good_assessment, vat_unit_cost_excl_vat
+    )
+    if assessment is not None and bank_transaction_id is None:
+        raise ValidationError(
+            "vat_capital_good_assessment applies to the documents linked through the bank "
+            "transaction: pass a bank_transaction_id"
+        )
+    if assessment is not None and not (isinstance(username, str) and username.strip()):
+        raise ValidationError("a vat_capital_good_assessment needs the username who records it")
+
     if bank_transaction_id is not None:
         _assert_one_asset_per_booking(conn, bank_transaction_id)
-        _assert_fixed_asset_vat_classification(conn, bank_transaction_id)
-        # ``acquisition_cost`` is the GROSS (VAT-inclusive) booked amount; the
-        # recoverable input VAT is netted into the depreciable base at read time
-        # (net_acquisition_cost = acquisition_cost - recoverable_vat).  When the
-        # asset is linked to its bank-transaction booking, validate the cost
-        # against that booking's gross debit to the asset account — otherwise a
-        # caller passing the *net* (ex-VAT) figure would silently get a
-        # depreciable base short by the recoverable VAT (it would be netted off
-        # an already-net amount).  This turns that mistake into a hard error.
-        booked = conn.execute(
-            f"SELECT COALESCE({sql_money_sum('jel.debit', minus='jel.credit')}, 0) "
-            "FROM journal_entry_lines jel "
-            "JOIN journal_entries je ON je.id = jel.entry_id "
-            "WHERE je.bank_transaction_id = ? AND jel.account_code = ?",
-            (bank_transaction_id, asset_account),
-        ).fetchone()[0]
-        booked = Decimal(str(booked)).quantize(Decimal("0.01"))
-        if booked != Decimal("0") and abs(cost - booked) > Decimal("0.01"):
-            raise ValidationError(
-                f"acquisition_cost {cost} does not match the gross amount booked "
-                f"to {asset_account} for bank transaction {bank_transaction_id} "
-                f"({booked}). Pass the gross (VAT-inclusive) booked amount; the "
-                f"recoverable VAT is netted into the depreciable base "
-                f"automatically. (For an ex-VAT cost, register without a "
-                f"bank_transaction_id.)"
-            )
+        _assert_fixed_asset_vat_classification(
+            conn, bank_transaction_id, small_equipment_assessed=assessment is not None
+        )
+        _assert_booking_is_the_assets_own(conn, bank_transaction_id, asset_account, cost)
 
     _ensure_or_create_depreciation_accounts(
         conn, asset_account, depreciation_account, accumulated_account
@@ -1136,8 +1439,8 @@ def add_asset(
         "residual_value, prior_accumulated_depreciation, "
         "prior_accumulated_through_year, depreciation_rate, is_depreciable, "
         "document_id, notes, bank_transaction_id, deduction_category, "
-        "deduction_attestation) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "deduction_attestation, vat_capital_good_assessment, vat_unit_cost_excl_vat) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (
             label,
             asset_account,
@@ -1157,8 +1460,25 @@ def add_asset(
             bank_transaction_id,
             deduction_category,
             deduction_attestation,
+            assessment,
+            None if unit_cost is None else str(unit_cost),
         ),
     )
+    if assessment is not None:
+        from komptine.audit import log_audit
+
+        log_audit(
+            conn,
+            username.strip(),
+            "create",
+            "fixed_asset",
+            cursor.lastrowid,
+            {
+                "vat_capital_good_assessment": {"old": None, "new": assessment},
+                "vat_unit_cost_excl_vat": {"old": None, "new": str(unit_cost)},
+                "reason": {"new": "recorded at registration"},
+            },
+        )
     conn.commit()
     return cursor.lastrowid
 
@@ -1172,7 +1492,8 @@ def get_asset(conn: Connection, asset_id: int) -> FixedAsset | None:
         "depreciation_rate, is_depreciable, document_id, "
         "disposal_date, notes, is_void, bank_transaction_id, deduction_category, "
         "deduction_attestation, "
-        "recoverable_vat_override, vehicle_id "
+        "recoverable_vat_override, vehicle_id, "
+        "vat_capital_good_assessment, vat_unit_cost_excl_vat "
         "FROM fixed_assets WHERE id = ?",
         (asset_id,),
     ).fetchone()
@@ -1207,7 +1528,8 @@ def list_assets(
         "depreciation_rate, is_depreciable, document_id, "
         "disposal_date, notes, is_void, bank_transaction_id, deduction_category, "
         "deduction_attestation, "
-        "recoverable_vat_override, vehicle_id FROM fixed_assets"
+        "recoverable_vat_override, vehicle_id, "
+        "vat_capital_good_assessment, vat_unit_cost_excl_vat FROM fixed_assets"
     )
     conditions: list[str] = []
     params: list[str] = []
@@ -1227,7 +1549,22 @@ def list_assets(
 # ``deduction_category`` qualifies: it touches no balance, depreciation or
 # snapshot — only the read-time Cadre VI (investment deduction) — and the
 # réclamation workflow requires reclassifying assets acquired in closed years.
-_NON_FINANCIAL_FIELDS = {"label", "notes", "deduction_category", "deduction_attestation"}
+_NON_FINANCIAL_FIELDS = {
+    "label",
+    "notes",
+    "deduction_category",
+    "deduction_attestation",
+    "vat_capital_good_assessment",
+    "vat_unit_cost_excl_vat",
+}
+
+#: Fields that are positions taken on a return: each has an audited writer with a reason.
+DECISION_FIELDS = (
+    "deduction_category",
+    "deduction_attestation",
+    "vat_capital_good_assessment",
+    "vat_unit_cost_excl_vat",
+)
 
 
 def update_asset(conn: Connection, asset_id: int, **fields) -> None:
@@ -1236,8 +1573,21 @@ def update_asset(conn: Connection, asset_id: int, **fields) -> None:
     conn.commit()
 
 
-def write_asset_fields(conn: Connection, asset_id: int, fields: dict) -> None:
+def write_asset_fields(
+    conn: Connection,
+    asset_id: int,
+    fields: dict,
+    *,
+    vat_assessment: tuple[str | None, Decimal | str | None] | None = None,
+) -> None:
     """:func:`update_asset`'s checks and write, without its commit.
+
+    ``vat_assessment`` is the small-equipment assessment ``(text, unit_cost)`` the SAME
+    request goes on to record with :func:`set_vat_capital_good_assessment` (``(None, None)``
+    = it withdraws it): a link or unlink is judged against that target state rather than
+    the stored one, so linking to a grid 81/82 booking together with its assessment (or
+    unlinking together with withdrawing it) is one valid change. The caller records it
+    right after, in the same transaction.
 
     For a caller that writes several things in one transaction and commits once
     (``PATCH /fixed-assets``): a refusal after this write then leaves nothing.
@@ -1260,17 +1610,20 @@ def write_asset_fields(conn: Connection, asset_id: int, fields: dict) -> None:
         "bank_transaction_id",
         "deduction_category",
         "deduction_attestation",
+        "vat_capital_good_assessment",
+        "vat_unit_cost_excl_vat",
     }
     unknown = set(fields) - allowed
     if unknown:
         raise ValidationError(f"Unknown fields: {sorted(unknown)!r}")
     if not fields:
         raise ValidationError("update_asset requires at least one field")
-    decided = sorted(set(fields) & {"deduction_category", "deduction_attestation"})
+    decided = sorted(set(fields) & set(DECISION_FIELDS))
     if decided:
         raise ValidationError(
             f"{', '.join(decided)}: set through set_deduction_category / "
-            "set_deduction_attestation, which audit the change with its reason"
+            "set_deduction_attestation / set_vat_capital_good_assessment, which audit the "
+            "change with its reason"
         )
 
     asset = get_asset(conn, asset_id)
@@ -1295,11 +1648,48 @@ def write_asset_fields(conn: Connection, asset_id: int, fields: dict) -> None:
         if k in fields:
             _ensure_account(conn, fields[k])
 
-    if "bank_transaction_id" in fields and fields["bank_transaction_id"] is not None:
-        _assert_one_asset_per_booking(
-            conn, fields["bank_transaction_id"], exclude_asset_id=asset_id
+    if "bank_transaction_id" in fields:
+        target_text = (
+            asset.vat_capital_good_assessment
+            if vat_assessment is None
+            else _validated_vat_assessment(*vat_assessment)[0]
         )
-        _assert_fixed_asset_vat_classification(conn, fields["bank_transaction_id"])
+        new_link = fields["bank_transaction_id"]
+        if new_link is None and target_text is not None:
+            raise ValidationError(
+                "the asset carries a vat_capital_good_assessment, which rests on its bank "
+                "transaction's documents: withdraw the assessment together with the unlink"
+            )
+        if (
+            new_link is not None
+            and vat_assessment is None
+            and target_text is not None
+            and asset.bank_transaction_id is not None
+            and new_link != asset.bank_transaction_id
+        ):
+            raise ValidationError(
+                "the asset carries a vat_capital_good_assessment made for its current bank "
+                "transaction: re-record the assessment (vat_capital_good_assessment and "
+                "vat_unit_cost_excl_vat) together with the new link, or withdraw it"
+            )
+        if new_link is not None:
+            _assert_one_asset_per_booking(conn, new_link, exclude_asset_id=asset_id)
+            _assert_fixed_asset_vat_classification(
+                conn, new_link, small_equipment_assessed=target_text is not None
+            )
+
+    target_link = fields.get("bank_transaction_id", asset.bank_transaction_id)
+    if target_link is not None and {
+        "bank_transaction_id",
+        "asset_account",
+        "acquisition_cost",
+    } & set(fields):
+        _assert_booking_is_the_assets_own(
+            conn,
+            target_link,
+            fields.get("asset_account", asset.asset_account),
+            Decimal(str(fields.get("acquisition_cost", asset.acquisition_cost))),
+        )
 
     if "deduction_category" in fields:
         _validate_deduction_category(fields["deduction_category"])

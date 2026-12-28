@@ -572,3 +572,396 @@ def test_update_asset_rejects_relinking_to_bad_grid(fa_flow_db):
     _link_doc_to_furniture_tx(fa_flow_db, "DOC81", "81")
     with pytest.raises(ValidationError, match="grid 83"):
         update_asset(fa_flow_db, asset_id, bank_transaction_id=tx_id)
+
+
+# --- Small equipment: a reasoned VAT assessment lets grid 81/82 stand -------------------
+#
+# Capitalising a purchase in the books is not the VAT capital-good test: below EUR 1,000
+# excl. VAT per customary commercial unit the VAT is deducted as on a current purchase.
+
+ASSESSMENT = "Office chair, EUR 600 excl. VAT per unit, below the EUR 1,000 VAT threshold"
+
+
+def _register_with_assessment(
+    conn, tx_id, unit_cost="600.00", assessment=ASSESSMENT, username="t", **kw
+):
+    return add_asset(
+        conn,
+        label="Furniture",
+        asset_account="240",
+        depreciation_account="6304",
+        accumulated_account="2490",
+        acquisition_date="2025-04-08",
+        acquisition_cost=Decimal("447.70"),
+        useful_life_years=3,
+        bank_transaction_id=tx_id,
+        vat_capital_good_assessment=assessment,
+        vat_unit_cost_excl_vat=unit_cost,
+        username=username,
+        **kw,
+    )
+
+
+@pytest.mark.parametrize("grid", ["81", "82"])
+def test_assessed_small_equipment_accepts_goods_and_services_grids(fa_flow_db, grid):
+    tx_id = _link_doc_to_furniture_tx(fa_flow_db, f"DOC{grid}", grid)
+    asset_id = _register_with_assessment(fa_flow_db, tx_id)
+    asset = get_asset(fa_flow_db, asset_id)
+    assert asset.vat_capital_good_assessment == ASSESSMENT
+    assert asset.vat_unit_cost_excl_vat == Decimal("600.00")
+    assert asset.bank_transaction_id == tx_id
+
+
+def test_assessed_asset_keeps_depreciation_and_recoverable_vat(fa_flow_db):
+    from komptine.fixed_assets import depreciation_schedule
+
+    tx_id = _link_doc_to_furniture_tx(fa_flow_db, "DOCSAME", "82")
+    asset = get_asset(fa_flow_db, _register_with_assessment(fa_flow_db, tx_id))
+    assert asset.recoverable_vat == Decimal("77.70")
+    assert asset.net_acquisition_cost == Decimal("370.00")
+    # the depreciable base is the VAT-exclusive 370.00 over 3 years, exactly as on grid 83
+    assert sum(r.annual_depreciation for r in depreciation_schedule(asset)) == Decimal("370.00")
+
+
+def test_assessment_above_the_threshold_is_refused(fa_flow_db):
+    tx_id = _link_doc_to_furniture_tx(fa_flow_db, "DOC82", "82")
+    with pytest.raises(ValidationError, match="1000"):
+        _register_with_assessment(fa_flow_db, tx_id, unit_cost="1000.01")
+
+
+def test_assessment_at_the_threshold_is_refused(fa_flow_db):
+    """The threshold is strictly below 1000.00: « n'atteint pas 1.000 euro »."""
+    tx_id = _link_doc_to_furniture_tx(fa_flow_db, "DOC82", "82")
+    with pytest.raises(ValidationError, match="grid 83"):
+        _register_with_assessment(fa_flow_db, tx_id, unit_cost="1000.00")
+
+
+def test_assessment_just_below_the_threshold_is_accepted(fa_flow_db):
+    tx_id = _link_doc_to_furniture_tx(fa_flow_db, "DOC82", "82")
+    asset_id = _register_with_assessment(fa_flow_db, tx_id, unit_cost="999.99", username="t")
+    assert get_asset(fa_flow_db, asset_id).vat_unit_cost_excl_vat == Decimal("999.99")
+
+
+@pytest.mark.parametrize(
+    "unit_cost", [600.0, 600, True, "6E+2", "1e2", "999.999", "-1", "0", "abc", "NaN", ""]
+)
+def test_unit_cost_must_be_a_plain_two_decimal_amount(fa_flow_db, unit_cost):
+    tx_id = _link_doc_to_furniture_tx(fa_flow_db, "DOC82", "82")
+    with pytest.raises(ValidationError, match="vat_unit_cost_excl_vat"):
+        _register_with_assessment(fa_flow_db, tx_id, unit_cost=unit_cost, username="t")
+
+
+@pytest.mark.parametrize(
+    ("unit_cost", "stored"),
+    [(Decimal("600"), "600.00"), ("600", "600.00"), ("600.5", "600.50"), ("0.01", "0.01")],
+)
+def test_unit_cost_is_stored_to_the_cent(fa_flow_db, unit_cost, stored):
+    tx_id = _link_doc_to_furniture_tx(fa_flow_db, "DOC82", "82")
+    asset_id = _register_with_assessment(fa_flow_db, tx_id, unit_cost=unit_cost, username="t")
+    raw = fa_flow_db.execute(
+        "SELECT vat_unit_cost_excl_vat FROM fixed_assets WHERE id = ?", (asset_id,)
+    ).fetchone()[0]
+    assert raw == stored
+
+
+@pytest.mark.parametrize("assessment", ["", "   ", None])
+def test_blank_assessment_is_refused(fa_flow_db, assessment):
+    tx_id = _link_doc_to_furniture_tx(fa_flow_db, "DOC82", "82")
+    with pytest.raises(ValidationError, match="assessment"):
+        _register_with_assessment(fa_flow_db, tx_id, assessment=assessment)
+
+
+def test_unit_cost_without_assessment_is_refused(fa_flow_db):
+    tx_id = _link_doc_to_furniture_tx(fa_flow_db, "DOC82", "82")
+    with pytest.raises(ValidationError, match="assessment"):
+        _register_with_assessment(fa_flow_db, tx_id, assessment=None)
+
+
+@pytest.mark.parametrize("grid", ["86", "87", "88", "45", None])
+def test_assessment_does_not_excuse_reverse_charge_or_unclassified_grids(fa_flow_db, grid):
+    tx_id = _link_doc_to_furniture_tx(fa_flow_db, f"DOC{grid}", grid)
+    with pytest.raises(ValidationError, match="grid 83"):
+        _register_with_assessment(fa_flow_db, tx_id)
+
+
+def test_assessment_needs_a_bank_link(fa_flow_db):
+    with pytest.raises(ValidationError, match="bank"):
+        _register_with_assessment(fa_flow_db, None)
+
+
+def test_rejection_message_names_the_assessment_option(fa_flow_db):
+    tx_id = _link_doc_to_furniture_tx(fa_flow_db, "DOC82", "82")
+    with pytest.raises(ValidationError, match="vat_capital_good_assessment"):
+        _register_furniture_asset(fa_flow_db, tx_id)
+
+
+def _asset_without_link(conn):
+    tx_id = conn.execute("SELECT id FROM bank_transactions ORDER BY id").fetchone()["id"]
+    return tx_id, _register_furniture_asset(conn, tx_id)
+
+
+def _second_tx_with_doc(conn, grid):
+    """The expense bank transaction, with an invoice on ``grid`` allocated to it."""
+    _insert_document(conn, f"DOCB{grid}", "100.00", "21.00", "121.00", vat_grid_code=grid)
+    tx_id = conn.execute("SELECT id FROM bank_transactions ORDER BY id").fetchall()[1]["id"]
+    conn.execute(
+        "INSERT INTO allocations (bank_transaction_id, document_id, allocated_amount) "
+        "VALUES (?, ?, ?)",
+        (tx_id, f"DOCB{grid}", "121.00"),
+    )
+    conn.commit()
+    return tx_id
+
+
+def _record(conn, asset_id, assessment=ASSESSMENT, unit_cost="600.00"):
+    from komptine.fixed_assets import set_vat_capital_good_assessment
+
+    set_vat_capital_good_assessment(
+        conn, asset_id, assessment, unit_cost, username="t", reason="small equipment"
+    )
+
+
+def test_relinking_to_a_different_transaction_is_refused_while_an_assessment_is_stored(
+    fa_flow_db,
+):
+    tx_id = _link_doc_to_furniture_tx(fa_flow_db, "DOC82", "82")
+    asset_id = _register_with_assessment(fa_flow_db, tx_id)
+    other = _second_tx_with_doc(fa_flow_db, "82")
+    with pytest.raises(ValidationError, match="assessment"):
+        update_asset(fa_flow_db, asset_id, bank_transaction_id=other)
+    assert get_asset(fa_flow_db, asset_id).bank_transaction_id == tx_id
+
+
+def test_unlinking_is_refused_while_an_assessment_is_stored(fa_flow_db):
+    tx_id = _link_doc_to_furniture_tx(fa_flow_db, "DOC82", "82")
+    asset_id = _register_with_assessment(fa_flow_db, tx_id)
+    with pytest.raises(ValidationError, match="assessment"):
+        update_asset(fa_flow_db, asset_id, bank_transaction_id=None)
+    assert get_asset(fa_flow_db, asset_id).bank_transaction_id == tx_id
+
+
+def test_relinking_with_the_assessment_recorded_for_the_new_transaction(fa_flow_db):
+    from komptine.fixed_assets import write_asset_fields
+
+    tx_id = _link_doc_to_furniture_tx(fa_flow_db, "DOC82", "82")
+    asset_id = _register_with_assessment(fa_flow_db, tx_id)
+    other = _second_tx_with_doc(fa_flow_db, "81")
+    write_asset_fields(
+        fa_flow_db,
+        asset_id,
+        {"bank_transaction_id": other},
+        vat_assessment=(ASSESSMENT, "600.00"),
+    )
+    _record(fa_flow_db, asset_id)
+    assert get_asset(fa_flow_db, asset_id).bank_transaction_id == other
+
+
+def test_linking_to_grid_82_together_with_the_assessment(fa_flow_db):
+    from komptine.fixed_assets import write_asset_fields
+
+    tx_id = _link_doc_to_furniture_tx(fa_flow_db, "DOC82", "82")
+    asset_id = _register_furniture_asset(fa_flow_db, None)
+    # without the assessment the link is refused
+    with pytest.raises(ValidationError, match="vat_capital_good_assessment"):
+        write_asset_fields(fa_flow_db, asset_id, {"bank_transaction_id": tx_id})
+    write_asset_fields(
+        fa_flow_db, asset_id, {"bank_transaction_id": tx_id}, vat_assessment=(ASSESSMENT, "600.00")
+    )
+    _record(fa_flow_db, asset_id)
+    assert get_asset(fa_flow_db, asset_id).bank_transaction_id == tx_id
+
+
+def test_unlinking_together_with_withdrawing_the_assessment(fa_flow_db):
+    from komptine.fixed_assets import write_asset_fields
+
+    tx_id = _link_doc_to_furniture_tx(fa_flow_db, "DOC82", "82")
+    asset_id = _register_with_assessment(fa_flow_db, tx_id)
+    write_asset_fields(
+        fa_flow_db, asset_id, {"bank_transaction_id": None}, vat_assessment=(None, None)
+    )
+    _record(fa_flow_db, asset_id, None, None)
+    asset = get_asset(fa_flow_db, asset_id)
+    assert (asset.bank_transaction_id, asset.vat_capital_good_assessment) == (None, None)
+
+
+def test_an_assessed_registration_is_audited(fa_flow_db):
+    tx_id = _link_doc_to_furniture_tx(fa_flow_db, "DOC82", "82")
+    asset_id = _register_with_assessment(fa_flow_db, tx_id, username="agent")
+    row = fa_flow_db.execute(
+        "SELECT username, changes FROM audit_log WHERE entity_type = 'fixed_asset' "
+        "AND entity_id = ?",
+        (str(asset_id),),
+    ).fetchone()
+    assert row["username"] == "agent"
+    assert "vat_capital_good_assessment" in row["changes"]
+    assert "600.00" in row["changes"]
+
+
+def test_an_assessed_registration_needs_a_username(fa_flow_db):
+    tx_id = _link_doc_to_furniture_tx(fa_flow_db, "DOC82", "82")
+    for username in (None, " "):
+        with pytest.raises(ValidationError, match="username"):
+            _register_with_assessment(fa_flow_db, tx_id, username=username)
+    assert fa_flow_db.execute("SELECT COUNT(*) FROM fixed_assets").fetchone()[0] == 0
+
+
+def test_set_assessment_later_is_audited_and_validated(fa_flow_db):
+    from komptine.fixed_assets import set_vat_capital_good_assessment
+
+    tx_id = _link_doc_to_furniture_tx(fa_flow_db, "DOC83", "83")
+    asset_id = _register_furniture_asset(fa_flow_db, tx_id)
+    # a grid 83 document needs no assessment, but one may be recorded
+    set_vat_capital_good_assessment(
+        fa_flow_db, asset_id, ASSESSMENT, "600.00", username="t", reason="small equipment"
+    )
+    asset = get_asset(fa_flow_db, asset_id)
+    assert asset.vat_unit_cost_excl_vat == Decimal("600.00")
+    row = fa_flow_db.execute(
+        "SELECT changes FROM audit_log WHERE entity_type = 'fixed_asset' AND entity_id = ? "
+        "ORDER BY id DESC LIMIT 1",
+        (str(asset_id),),
+    ).fetchone()
+    assert "vat_capital_good_assessment" in row["changes"]
+    assert "small equipment" in row["changes"]
+    with pytest.raises(ValidationError, match="reason"):
+        set_vat_capital_good_assessment(
+            fa_flow_db, asset_id, ASSESSMENT, "600.00", username="t", reason=" "
+        )
+
+
+def test_withdrawing_the_assessment_is_refused_while_grid_82_stands(fa_flow_db):
+    from komptine.fixed_assets import set_vat_capital_good_assessment
+
+    tx_id = _link_doc_to_furniture_tx(fa_flow_db, "DOC82", "82")
+    asset_id = _register_with_assessment(fa_flow_db, tx_id)
+    with pytest.raises(ValidationError, match="grid 83"):
+        set_vat_capital_good_assessment(
+            fa_flow_db, asset_id, None, None, username="t", reason="withdrawn"
+        )
+    assert get_asset(fa_flow_db, asset_id).vat_capital_good_assessment == ASSESSMENT
+
+
+# --- The linked booking must be the asset's own: no expense counted twice ---------------
+
+
+def _furniture_tx_id(conn) -> int:
+    return conn.execute("SELECT id FROM bank_transactions ORDER BY id").fetchone()["id"]
+
+
+def _book_furniture_tx_to(conn, account: str) -> int:
+    tx_id = _furniture_tx_id(conn)
+    book_bank_transaction(conn, tx_id, account)
+    return tx_id
+
+
+def test_register_refuses_a_booking_made_to_an_expense_account(fa_flow_db):
+    """Dr 6110 / Cr bank, linked to a 240 asset, would put the cost in the P&L twice."""
+    tx_id = _book_furniture_tx_to(fa_flow_db, "6110")
+    with pytest.raises(ValidationError, match="6110"):
+        _register_furniture_asset(fa_flow_db, tx_id)
+    assert fa_flow_db.execute("SELECT COUNT(*) FROM fixed_assets").fetchone()[0] == 0
+
+
+def test_register_accepts_a_booking_made_to_the_asset_account(fa_flow_db):
+    tx_id = _book_furniture_tx_to(fa_flow_db, "240")
+    assert _register_furniture_asset(fa_flow_db, tx_id)
+
+
+def test_register_accepts_a_transaction_not_booked_yet(fa_flow_db):
+    tx_id = _furniture_tx_id(fa_flow_db)
+    assert _register_furniture_asset(fa_flow_db, tx_id)
+
+
+def test_register_refuses_an_unknown_bank_transaction(fa_flow_db):
+    with pytest.raises(ValidationError, match="bank transaction"):
+        _register_furniture_asset(fa_flow_db, 9999)
+
+
+def test_relinking_to_an_expense_booking_is_refused(fa_flow_db):
+    tx_id = _book_furniture_tx_to(fa_flow_db, "6110")
+    asset_id = _register_furniture_asset(fa_flow_db, None)
+    with pytest.raises(ValidationError, match="6110"):
+        update_asset(fa_flow_db, asset_id, bank_transaction_id=tx_id)
+    assert get_asset(fa_flow_db, asset_id).bank_transaction_id is None
+
+
+def test_changing_the_cost_of_a_linked_asset_must_still_match_the_booking(fa_flow_db):
+    tx_id = _book_furniture_tx_to(fa_flow_db, "240")
+    asset_id = _register_furniture_asset(fa_flow_db, tx_id)
+    with pytest.raises(ValidationError, match="does not match"):
+        update_asset(fa_flow_db, asset_id, acquisition_cost="300.00")
+
+
+def test_moving_a_linked_asset_to_an_account_the_booking_did_not_debit_is_refused(fa_flow_db):
+    add_account(fa_flow_db, "241", "Autre mobilier", "asset")
+    tx_id = _book_furniture_tx_to(fa_flow_db, "240")
+    asset_id = _register_furniture_asset(fa_flow_db, tx_id)
+    with pytest.raises(ValidationError, match="241"):
+        update_asset(fa_flow_db, asset_id, asset_account="241")
+
+
+# --- The documents behind an asset's bank transaction may not drift under its assessment ---
+
+
+def _allocation_id(conn, doc_id) -> int:
+    return conn.execute("SELECT id FROM allocations WHERE document_id = ?", (doc_id,)).fetchone()[
+        "id"
+    ]
+
+
+def test_unlinking_a_document_is_refused_while_the_asset_carries_an_assessment(fa_flow_db):
+    from komptine.matching import delete_allocation
+
+    tx_id = _link_doc_to_furniture_tx(fa_flow_db, "DOC82", "82")
+    _register_with_assessment(fa_flow_db, tx_id)
+    with pytest.raises(ValidationError, match="re-assess"):
+        delete_allocation(
+            fa_flow_db, _allocation_id(fa_flow_db, "DOC82"), username="t", reason="wrong"
+        )
+    assert _allocation_id(fa_flow_db, "DOC82")
+
+
+def test_unlinking_a_document_is_allowed_for_an_asset_without_assessment(fa_flow_db):
+    from komptine.matching import delete_allocation
+
+    tx_id = _link_doc_to_furniture_tx(fa_flow_db, "DOC83", "83")
+    _register_furniture_asset(fa_flow_db, tx_id)
+    delete_allocation(fa_flow_db, _allocation_id(fa_flow_db, "DOC83"), username="t", reason="x")
+
+
+def test_attaching_a_document_is_refused_while_the_asset_carries_an_assessment(fa_flow_db):
+    tx_id = _furniture_tx_id(fa_flow_db)
+    _register_with_assessment(fa_flow_db, tx_id)
+    _insert_document(fa_flow_db, "DOCNEW", "370.00", "77.70", "447.70", vat_grid_code="82")
+    with pytest.raises(ValidationError, match="re-assess"):
+        manual_match(fa_flow_db, tx_id, "DOCNEW")
+
+
+def test_attaching_a_non_capital_grid_document_to_an_unassessed_asset_is_refused(fa_flow_db):
+    tx_id = _furniture_tx_id(fa_flow_db)
+    _register_furniture_asset(fa_flow_db, tx_id)
+    _insert_document(fa_flow_db, "DOC82N", "370.00", "77.70", "447.70", vat_grid_code="82")
+    with pytest.raises(ValidationError, match="grid 83"):
+        manual_match(fa_flow_db, tx_id, "DOC82N")
+    assert (
+        fa_flow_db.execute(
+            "SELECT COUNT(*) FROM allocations WHERE document_id = 'DOC82N'"
+        ).fetchone()[0]
+        == 0
+    )
+
+
+def test_attaching_a_grid_83_document_to_an_unassessed_asset_is_allowed(fa_flow_db):
+    tx_id = _furniture_tx_id(fa_flow_db)
+    _register_furniture_asset(fa_flow_db, tx_id)
+    _insert_document(fa_flow_db, "DOC83N", "370.00", "77.70", "447.70", vat_grid_code="83")
+    manual_match(fa_flow_db, tx_id, "DOC83N")
+
+
+def test_a_void_asset_does_not_hold_its_transactions_documents(fa_flow_db):
+    from komptine.matching import delete_allocation
+
+    tx_id = _link_doc_to_furniture_tx(fa_flow_db, "DOC82", "82")
+    asset_id = _register_with_assessment(fa_flow_db, tx_id)
+    fa_flow_db.execute("UPDATE fixed_assets SET is_void = 1 WHERE id = ?", (asset_id,))
+    delete_allocation(fa_flow_db, _allocation_id(fa_flow_db, "DOC82"), username="t", reason="x")

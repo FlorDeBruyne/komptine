@@ -313,6 +313,16 @@ def _books_queries(start: str, end: str) -> tuple[tuple[str, str, tuple], ...]:
             (end, end),
         ),
         (
+            # Only while one is recorded (:data:`_COVERED_WHEN_PRESENT`): the small-equipment
+            # VAT assessment decides whether a grid 81/82 line stands, and a books digest
+            # made before it existed must still match.
+            "fixed_asset_vat_assessments",
+            f"SELECT {q('id', 'vat_capital_good_assessment', 'vat_unit_cost_excl_vat')}"
+            " FROM fixed_assets WHERE acquisition_date <= ?"
+            " AND vat_capital_good_assessment IS NOT NULL ORDER BY id",
+            (end,),
+        ),
+        (
             "positions",
             f"SELECT {q('id', 'account_code', 'currency', 'open_date', 'quantity')},"
             f" {q('cost_rate_eur', 'cost_eur', 'revaluation_rule', 'paired_position_id')},"
@@ -516,6 +526,7 @@ _COVERED_WHEN_PRESENT = frozenset(
         "year_end_answers",
         "receivable_write_downs",
         "account_vat_deductibility_periods",
+        "fixed_asset_vat_assessments",
     }
 )
 

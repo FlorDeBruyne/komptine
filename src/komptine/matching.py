@@ -760,6 +760,10 @@ def _create_allocation(
 
     _check_not_settling(conn, bank_tx_id, document_id)
 
+    from komptine.fixed_assets import check_document_attachable_to_assets
+
+    check_document_attachable_to_assets(conn, bank_tx_id, document_id)
+
     if tx_row and tx_row["account_code"] and tx_row["account_code"].startswith("580"):
         raise ValidationError(
             f"Bank transaction {bank_tx_id} uses account 580 (internal transfer); "
@@ -2519,6 +2523,12 @@ def delete_allocation(
     from komptine.implied_vat import check_source_free
 
     check_source_free(conn, bank_tx_id, f"unlinking document {document_id}")
+
+    from komptine.fixed_assets import check_documents_unchanged_under_assessment
+
+    check_documents_unchanged_under_assessment(
+        conn, bank_tx_id, f"unlinking document {document_id}"
+    )
 
     conn.execute("DELETE FROM allocations WHERE id = ?", (allocation_id,))
 

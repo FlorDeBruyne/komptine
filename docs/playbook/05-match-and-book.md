@@ -70,6 +70,18 @@ document and never will is marked with a written reason:
 `uv run compta <slug> bank set-doc-not-required <tx_id> --reason "…" --username agent` (`--clear`
 withdraws the mark).
 
+## Small equipment depreciated in the books
+
+The register refuses a linked asset whose invoice VAT is not on grid 83 (a capital good): fix the
+VAT line to 83. But depreciating a purchase in the books is not the VAT capital-good test: a good
+whose customary commercial unit costs less than EUR 1,000.00 excl. VAT (999.99 is the most; e.g. chairs at EUR 600 each)
+is not a capital good for VAT, and its VAT correctly stays on grid 81 or 82. Then register it with
+a written assessment, e.g. `POST /fixed-assets/from-booking` with
+`vat_capital_good_assessment` (why the unit is small equipment) and `vat_unit_cost_excl_vat`
+(`"600.00"`). Never use this for a unit of 1,000.00 or more, a reverse-charge line or an unclassified
+line, and record the call in `decisions.md`. Register the asset on the account the purchase was booked to: a booking made to an expense account is refused, since its cost would count twice. While the assessment stands, do not unlink or attach documents on that payment, nor move the invoice's VAT to another grid: withdraw the assessment first, then re-assess. Later changes go through `PATCH /fixed-assets/{id}`
+with a `reason`.
+
 ## Owner movements
 
 In PP books, use equity account `109` (*Compte de l'exploitant*) for the owner.

@@ -427,6 +427,9 @@ class FixedAssetIn(BaseModel):
     document_id: str | None = None
     notes: str | None = None
     deduction_category: str | None = None
+    bank_transaction_id: int | None = None
+    vat_capital_good_assessment: str | None = None
+    vat_unit_cost_excl_vat: str | None = None
 
 
 ALLOWED_USEFUL_LIFE_YEARS = {3, 5, 10, 20}
@@ -442,6 +445,8 @@ class FixedAssetFromBookingIn(BaseModel):
     is_depreciable: bool = True
     notes: str | None = None
     deduction_category: str | None = None
+    vat_capital_good_assessment: str | None = None
+    vat_unit_cost_excl_vat: str | None = None
 
     @field_validator("useful_life_years")
     @classmethod
@@ -904,9 +909,15 @@ def _get_company_vat() -> str | None:
         return None
 
 
-# The two asset fields that are positions on the tax return (Cadre VI, 275U):
-# PATCH /fixed-assets routes them through their audited writers.
-_ASSET_DECISION_FIELDS = ("deduction_category", "deduction_attestation")
+# The asset fields that are positions on the tax return (Cadre VI, 275U) or the VAT
+# return (small-equipment assessment): PATCH /fixed-assets routes them through their
+# audited writers.
+_ASSET_DECISION_FIELDS = (
+    "deduction_category",
+    "deduction_attestation",
+    "vat_capital_good_assessment",
+    "vat_unit_cost_excl_vat",
+)
 
 
 def _log_audit(conn, request, action, entity_type, entity_id, changes):
@@ -2523,7 +2534,22 @@ def create_app() -> FastAPI:
                                 "valid for a capital good — re-classify the "
                                 "document VAT line as 83 first (a VAT-line "
                                 "replacement, superuser only: "
-                                "PUT /documents/{doc_id}/vat-lines)."
+                                "PUT /documents/{doc_id}/vat-lines). "
+                                "Exception: small equipment below 1000.00 excl. "
+                                "VAT per customary commercial unit is not a VAT "
+                                "capital good even when depreciated in the books. "
+                                "Send vat_capital_good_assessment (a reasoned "
+                                "statement) with vat_unit_cost_excl_vat and grids "
+                                "81/82 are accepted for that asset; a unit cost "
+                                "of 1000.00 or more, a reverse-charge grid or a NULL "
+                                "grid stays refused. Later changes go through "
+                                "PATCH /fixed-assets/{id} with a reason (audited). "
+                                "The linked bank transaction must debit the asset "
+                                "account by the cost (a booking made to an expense "
+                                "account is refused), and while an assessment stands "
+                                "its payment's documents cannot be unlinked or "
+                                "attached, nor their VAT grids changed to ones that "
+                                "break the rule: withdraw and re-assess."
                             ),
                         },
                     ],
@@ -2533,7 +2559,9 @@ def create_app() -> FastAPI:
                             "input VAT base belongs in grid 83. The linked "
                             "document's VAT lines must be 83 (or a non-VAT grid "
                             "when no VAT is reclaimable) before the asset can be "
-                            "registered."
+                            "registered, unless a recorded small-equipment "
+                            "assessment (unit cost below 1000.00 excl. VAT) "
+                            "lets grid 81/82 stand."
                         ),
                         "useful_life": (
                             "Only 3, 5, or 10 years allowed. Typical Belgian choices: "
@@ -3159,13 +3187,18 @@ def create_app() -> FastAPI:
                     "Body: {bank_transaction_id, useful_life_years (must be 3, 5, 10, or 20), "
                     'residual_value? (default "0"), is_depreciable? (default true), notes?, '
                     "deduction_category? ('standard', 'digital', 'energy', 'patent', "
-                    "'none'=excluded, null=unclassified)}. "
+                    "'none'=excluded, null=unclassified), vat_capital_good_assessment? + "
+                    "vat_unit_cost_excl_vat? (small equipment below 1000.00 excl. VAT per "
+                    "customary commercial unit: a reasoned statement and the unit cost keep "
+                    "grid 81/82 on the linked invoice; without them only grid 83 or a "
+                    "non-VAT grid is accepted, never reverse-charge or NULL)}. "
                     "See agent_workflows.register_fixed_asset for the full workflow. "
                     "GET /fixed-assets — list all registered assets with depreciation. "
                     "GET /fixed-assets/{id} — single asset with full depreciation schedule. "
                     "PATCH /fixed-assets/{id} — update label, useful_life_years, notes, "
-                    "etc. deduction_category and deduction_attestation are positions on the "
-                    "return: with either, add a non-empty 'reason' (400 otherwise); the change "
+                    "etc. deduction_category, deduction_attestation and the pair "
+                    "vat_capital_good_assessment + vat_unit_cost_excl_vat are positions on the "
+                    "return: with any, add a non-empty 'reason' (400 otherwise); the change "
                     "is audited. "
                     "PUT /fixed-assets/{id}/disposal-proceeds {proceeds, basis} — the price "
                     "a DISPOSED asset fetched, excl. VAT (a disposal entry nets everything "
@@ -5336,6 +5369,10 @@ def create_app() -> FastAPI:
                 if date and date[:4].isdigit():
                     check_year_closed_for_date(conn, date)
             check_document_free(conn, doc.id, f"replacing the VAT lines of document {doc.id}")
+        if "vat_lines" in changes:
+            from komptine.fixed_assets import check_vat_lines_fit_assets
+
+            check_vat_lines_fit_assets(conn, doc.id, [d.get("vat_grid_code") for d in lines])
         return _VatLinesReplacement(username, lines, excl, vat, incl, changes)
 
     def _write_vat_lines_replacement(conn, doc_id: str, replacement: _VatLinesReplacement) -> None:
@@ -11510,11 +11547,13 @@ def create_app() -> FastAPI:
     # -----------------------------------------------------------------------
 
     @app.post("/fixed-assets", tags=["fixed-assets"], status_code=201, include_in_schema=False)
-    def api_add_fixed_asset(data: FixedAssetIn):
+    def api_add_fixed_asset(data: FixedAssetIn, request: Request):
         from decimal import Decimal
 
+        from komptine.auth import require_authenticated_user
         from komptine.fixed_assets import add_asset
 
+        username = require_authenticated_user(request)
         conn = _conn()
         try:
             asset_id = add_asset(
@@ -11534,13 +11573,17 @@ def create_app() -> FastAPI:
                 document_id=data.document_id,
                 notes=data.notes,
                 deduction_category=data.deduction_category,
+                bank_transaction_id=data.bank_transaction_id,
+                vat_capital_good_assessment=data.vat_capital_good_assessment,
+                vat_unit_cost_excl_vat=data.vat_unit_cost_excl_vat,
+                username=username,
             )
             return {"id": asset_id}
         finally:
             conn.close()
 
     @app.post("/fixed-assets/from-booking", tags=["fixed-assets"], status_code=201)
-    def api_register_from_booking(data: FixedAssetFromBookingIn):
+    def api_register_from_booking(data: FixedAssetFromBookingIn, request: Request):
         """Register a fixed asset from an existing bank transaction booking.
 
         Looks up the journal entry for the bank transaction, extracts the
@@ -11549,12 +11592,20 @@ def create_app() -> FastAPI:
         See the guide's agent_workflows.register_fixed_asset for the sequence.
         A null deduction_category leaves the asset unclassified. The estimate
         uses the ordinary rate, and the 275U PDF requires a recorded category.
+
+        The linked invoice's VAT lines must be grid 83 (or a non-VAT grid).
+        Small equipment below EUR 1,000 excl. VAT per customary commercial
+        unit is not a VAT capital good: pass a reasoned
+        ``vat_capital_good_assessment`` and its ``vat_unit_cost_excl_vat`` to
+        keep grid 81/82. Reverse-charge and unclassified grids stay refused.
         """
         from decimal import Decimal
 
         from komptine.accounts import contra_account_sql
+        from komptine.auth import require_authenticated_user
         from komptine.fixed_assets import add_asset, depreciation_accounts_for
 
+        username = require_authenticated_user(request)
         conn = _conn()
         try:
             je_row = conn.execute(
@@ -11609,6 +11660,9 @@ def create_app() -> FastAPI:
                 notes=data.notes,
                 bank_transaction_id=data.bank_transaction_id,
                 deduction_category=data.deduction_category,
+                vat_capital_good_assessment=data.vat_capital_good_assessment,
+                vat_unit_cost_excl_vat=data.vat_unit_cost_excl_vat,
+                username=username,
             )
             return {"id": asset_id}
         finally:
@@ -11681,12 +11735,16 @@ def create_app() -> FastAPI:
         ``deduction_category`` and ``deduction_attestation`` are positions taken
         on the tax return: with either, the body carries a non-empty ``reason``
         (400 otherwise), and their audited writers record the change.
+        ``vat_capital_good_assessment`` + ``vat_unit_cost_excl_vat`` (both, or
+        both null to withdraw) record the small-equipment VAT assessment under
+        the same rule.
         """
         from komptine.auth import require_authenticated_user
         from komptine.fixed_assets import (
             DEDUCTION_CATEGORIES,
             set_deduction_attestation,
             set_deduction_category,
+            set_vat_capital_good_assessment,
             write_asset_fields,
         )
 
@@ -11696,7 +11754,7 @@ def create_app() -> FastAPI:
         if decisions and not reason.strip():
             raise HTTPException(
                 400,
-                f"{', '.join(sorted(decisions))} change(s) the tax return — pass a reason.",
+                f"{', '.join(sorted(decisions))} change(s) the tax or VAT return — pass a reason.",
             )
         category = decisions.get("deduction_category")
         if category is not None and category not in DEDUCTION_CATEGORIES:
@@ -11706,15 +11764,33 @@ def create_app() -> FastAPI:
         attestation = decisions.get("deduction_attestation")
         if attestation is not None and not isinstance(attestation, str):
             raise HTTPException(400, "deduction_attestation must be text or null")
+        assessment_keys = {"vat_capital_good_assessment", "vat_unit_cost_excl_vat"}
+        if assessment_keys & set(decisions) and not assessment_keys <= set(decisions):
+            raise HTTPException(
+                400,
+                "vat_capital_good_assessment and vat_unit_cost_excl_vat go together "
+                "(both null withdraws the assessment)",
+            )
 
         # All of the request or none of it: the writers share one transaction, committed
         # once, so a refusal by the last one leaves the first one's change unwritten too.
-        conn = _corporate_conn() if decisions else _conn()
+        # Only the Cadre VI positions are corporate-tax ones; the small-equipment VAT
+        # assessment is kept on a sole proprietor's books too.
+        corporate = {"deduction_category", "deduction_attestation"} & set(decisions)
+        conn = _corporate_conn() if corporate else _conn()
         try:
             username = require_authenticated_user(request)
             try:
+                pending = (
+                    (
+                        decisions["vat_capital_good_assessment"],
+                        decisions["vat_unit_cost_excl_vat"],
+                    )
+                    if "vat_capital_good_assessment" in decisions
+                    else None
+                )
                 if fields:
-                    write_asset_fields(conn, asset_id, fields)
+                    write_asset_fields(conn, asset_id, fields, vat_assessment=pending)
                 if "deduction_category" in decisions:
                     set_deduction_category(
                         conn,
@@ -11729,6 +11805,16 @@ def create_app() -> FastAPI:
                         conn,
                         asset_id,
                         decisions["deduction_attestation"],
+                        username=username,
+                        reason=reason,
+                        _commit=False,
+                    )
+                if "vat_capital_good_assessment" in decisions:
+                    set_vat_capital_good_assessment(
+                        conn,
+                        asset_id,
+                        decisions["vat_capital_good_assessment"],
+                        decisions["vat_unit_cost_excl_vat"],
                         username=username,
                         reason=reason,
                         _commit=False,

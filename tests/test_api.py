@@ -3283,6 +3283,280 @@ class TestBiztax:
         assert seeded_client.get("/accounts/24099").status_code == 404
         assert seeded_client.get("/fixed-assets/pending").json() == []
 
+    @staticmethod
+    def _book_small_equipment_on_grid(grid: str) -> int:
+        """A EUR 600 excl. VAT purchase (726.00 gross) booked to 240, its invoice on ``grid``."""
+        from komptine.db import get_connection
+        from komptine.journal import JournalEntryLine, create_journal_entry
+
+        conn = get_connection()
+        conn.execute(
+            "INSERT INTO bank_accounts (iban, currency, account_code) "
+            "VALUES ('BE123', 'EUR', '550')"
+        )
+        conn.execute(
+            "INSERT INTO bank_transactions "
+            "(bank_account, tx_date, booking_date, amount, counterparty_name, "
+            "bank_ref, import_batch, account_code) "
+            "VALUES ('BE123', '2025-09-01', '2025-09-01', '-726.00', 'Alpha NV', "
+            "'REF-CHAIRS', 'b1', '550')"
+        )
+        tx_id = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+        create_journal_entry(
+            conn,
+            "2025-09-01",
+            "FIN",
+            "Office chairs",
+            [
+                JournalEntryLine("240", Decimal("726"), Decimal("0")),
+                JournalEntryLine("550", Decimal("0"), Decimal("726")),
+            ],
+            bank_transaction_id=tx_id,
+        )
+        conn.execute(
+            "INSERT INTO documents "
+            "(id, composite_hash, document_type, amount_excl_vat, vat_amount, "
+            "amount_incl_vat, supplier_or_customer, document_number, document_date, "
+            "source_file) VALUES ('chairs', 'h-chairs', 'purchase_invoice', '600.00', "
+            "'126.00', '726.00', 'Alpha NV', 'F-1', '2025-09-01', 'chairs.pdf')"
+        )
+        conn.execute(
+            "INSERT INTO document_vat_lines "
+            "(document_id, vat_rate, base_amount, vat_amount, vat_grid_code) "
+            "VALUES ('chairs', '0.21', '600.00', '126.00', ?)",
+            (grid,),
+        )
+        conn.execute(
+            "INSERT INTO allocations (bank_transaction_id, document_id, allocated_amount) "
+            "VALUES (?, 'chairs', '726.00')",
+            (tx_id,),
+        )
+        conn.commit()
+        conn.close()
+        return tx_id
+
+    def test_from_booking_refuses_grid_82_without_an_assessment(self, seeded_client):
+        tx_id = self._book_small_equipment_on_grid("82")
+        resp = seeded_client.post(
+            "/fixed-assets/from-booking",
+            json={"bank_transaction_id": tx_id, "useful_life_years": 3},
+        )
+        assert resp.status_code == 400
+        assert "vat_capital_good_assessment" in resp.json()["detail"]
+
+    def test_from_booking_accepts_grid_82_small_equipment_with_an_assessment(self, seeded_client):
+        tx_id = self._book_small_equipment_on_grid("82")
+        resp = seeded_client.post(
+            "/fixed-assets/from-booking",
+            json={
+                "bank_transaction_id": tx_id,
+                "useful_life_years": 3,
+                "vat_capital_good_assessment": "Chairs at 600 excl. VAT each: below 1000",
+                "vat_unit_cost_excl_vat": "600.00",
+            },
+        )
+        assert resp.status_code == 201, resp.text
+        asset = seeded_client.get(f"/fixed-assets/{resp.json()['id']}").json()["asset"]
+        assert asset["vat_capital_good_assessment"].startswith("Chairs")
+        assert asset["vat_unit_cost_excl_vat"] == "600.00"
+        assert asset["net_acquisition_cost"] == "600.00"
+
+    def test_from_booking_refuses_a_unit_cost_above_the_threshold(self, seeded_client):
+        tx_id = self._book_small_equipment_on_grid("82")
+        resp = seeded_client.post(
+            "/fixed-assets/from-booking",
+            json={
+                "bank_transaction_id": tx_id,
+                "useful_life_years": 3,
+                "vat_capital_good_assessment": "claimed small",
+                "vat_unit_cost_excl_vat": "1000.00",
+            },
+        )
+        assert resp.status_code == 400
+        assert "grid 83" in resp.json()["detail"]
+
+    def test_patch_records_the_assessment_with_a_reason_and_audits_it(self, seeded_client):
+        tx_id = self._book_small_equipment_on_grid("83")
+        asset_id = seeded_client.post(
+            "/fixed-assets/from-booking",
+            json={"bank_transaction_id": tx_id, "useful_life_years": 3},
+        ).json()["id"]
+        body = {
+            "vat_capital_good_assessment": "Chairs at 600 excl. VAT each",
+            "vat_unit_cost_excl_vat": "600.00",
+        }
+        assert seeded_client.patch(f"/fixed-assets/{asset_id}", json=body).status_code == 400
+        resp = seeded_client.patch(
+            f"/fixed-assets/{asset_id}", json={**body, "reason": "below the VAT threshold"}
+        )
+        assert resp.status_code == 200, resp.text
+        asset = seeded_client.get(f"/fixed-assets/{asset_id}").json()["asset"]
+        assert asset["vat_unit_cost_excl_vat"] == "600.00"
+        audits = seeded_client.get(f"/audit-log/fixed_asset/{asset_id}")
+        assert "vat_capital_good_assessment" in audits.text
+        assert "below the VAT threshold" in audits.text
+
+    def test_from_booking_with_an_assessment_is_audited_from_the_start(self, seeded_client):
+        tx_id = self._book_small_equipment_on_grid("82")
+        asset_id = seeded_client.post(
+            "/fixed-assets/from-booking",
+            json={
+                "bank_transaction_id": tx_id,
+                "useful_life_years": 3,
+                "vat_capital_good_assessment": "Chairs at 600 excl. VAT each",
+                "vat_unit_cost_excl_vat": "600.00",
+            },
+        ).json()["id"]
+        audits = seeded_client.get(f"/audit-log/fixed_asset/{asset_id}")
+        assert audits.status_code == 200
+        assert "vat_capital_good_assessment" in audits.text
+
+    def test_a_sole_proprietor_can_edit_and_withdraw_the_vat_assessment(self, seeded_client):
+        """The assessment is a VAT position, not a corporate-tax one: PP books keep it."""
+        from komptine.db import get_connection
+
+        tx_id = self._book_small_equipment_on_grid("82")
+        asset_id = seeded_client.post(
+            "/fixed-assets/from-booking",
+            json={
+                "bank_transaction_id": tx_id,
+                "useful_life_years": 3,
+                "vat_capital_good_assessment": "Chairs at 600 excl. VAT each",
+                "vat_unit_cost_excl_vat": "600.00",
+            },
+        ).json()["id"]
+        conn = get_connection()
+        conn.execute("INSERT OR REPLACE INTO company_info (key, value) VALUES ('legal_form', 'pp')")
+        conn.commit()
+        conn.close()
+        edit = seeded_client.patch(
+            f"/fixed-assets/{asset_id}",
+            json={
+                "vat_capital_good_assessment": "Chairs at 650 each",
+                "vat_unit_cost_excl_vat": "650.00",
+                "reason": "corrected unit price",
+            },
+        )
+        assert edit.status_code == 200, edit.text
+        # a Cadre VI decision is still a corporate one
+        corporate = seeded_client.patch(
+            f"/fixed-assets/{asset_id}", json={"deduction_category": "none", "reason": "r"}
+        )
+        assert corporate.status_code == 400
+        assert "sole proprietor" in corporate.json()["detail"]
+        # and the 82 line cannot stay without it
+        withdraw = seeded_client.patch(
+            f"/fixed-assets/{asset_id}",
+            json={
+                "vat_capital_good_assessment": None,
+                "vat_unit_cost_excl_vat": None,
+                "reason": "no longer small",
+            },
+        )
+        assert withdraw.status_code == 400
+        assert "grid 83" in withdraw.json()["detail"]
+
+    @staticmethod
+    def _replace_chairs_vat_lines(client, grid):
+        reverse_charge = grid in ("86", "87")
+        return client.put(
+            "/documents/chairs/vat-lines",
+            json={
+                "vat_lines": [
+                    {
+                        "vat_rate": "0" if reverse_charge else "21",
+                        "base_amount": "600.00",
+                        "vat_amount": "0.00" if reverse_charge else "126.00",
+                        "vat_grid_code": grid,
+                    }
+                ]
+            },
+        )
+
+    def _register_chairs(self, client, grid, assessed):
+        tx_id = self._book_small_equipment_on_grid(grid)
+        body = {"bank_transaction_id": tx_id, "useful_life_years": 3}
+        if assessed:
+            body |= {
+                "vat_capital_good_assessment": "Chairs at 600 excl. VAT each",
+                "vat_unit_cost_excl_vat": "600.00",
+            }
+        resp = client.post("/fixed-assets/from-booking", json=body)
+        assert resp.status_code == 201, resp.text
+
+    def test_vat_lines_cannot_move_an_unassessed_asset_document_off_grid_83(self, seeded_client):
+        self._register_chairs(seeded_client, "83", assessed=False)
+        refused = self._replace_chairs_vat_lines(seeded_client, "82")
+        assert refused.status_code == 400
+        assert "grid 83" in refused.json()["detail"]
+        assert self._replace_chairs_vat_lines(seeded_client, "83").status_code == 200
+
+    def test_vat_lines_cannot_move_an_assessed_asset_document_to_a_reverse_charge_grid(
+        self, seeded_client
+    ):
+        self._register_chairs(seeded_client, "82", assessed=True)
+        for grid in ("86", "87"):
+            refused = self._replace_chairs_vat_lines(seeded_client, grid)
+            assert refused.status_code == 400, grid
+            assert "grid 83" in refused.json()["detail"]
+        assert self._replace_chairs_vat_lines(seeded_client, "81").status_code == 200
+
+    def test_patch_rejects_a_json_float_unit_cost(self, seeded_client):
+        tx_id = self._book_small_equipment_on_grid("83")
+        asset_id = seeded_client.post(
+            "/fixed-assets/from-booking",
+            json={"bank_transaction_id": tx_id, "useful_life_years": 3},
+        ).json()["id"]
+        resp = seeded_client.patch(
+            f"/fixed-assets/{asset_id}",
+            json={
+                "vat_capital_good_assessment": "Chairs",
+                "vat_unit_cost_excl_vat": 600.0,
+                "reason": "below the VAT threshold",
+            },
+        )
+        assert resp.status_code == 400
+        assert "vat_unit_cost_excl_vat" in resp.json()["detail"]
+
+    def test_patch_links_to_a_grid_82_booking_with_the_assessment_atomically(self, seeded_client):
+        tx_id = self._book_small_equipment_on_grid("82")
+        asset_id = seeded_client.post(
+            "/fixed-assets",
+            json={
+                "label": "Chairs",
+                "asset_account": "240",
+                "depreciation_account": "6302",
+                "accumulated_account": "2409",
+                "acquisition_date": "2025-09-01",
+                "acquisition_cost": "726.00",
+                "useful_life_years": 3,
+            },
+        ).json()["id"]
+        link = {"bank_transaction_id": tx_id}
+        refused = seeded_client.patch(f"/fixed-assets/{asset_id}", json=link)
+        assert refused.status_code == 400
+        both = {
+            **link,
+            "vat_capital_good_assessment": "Chairs at 600 excl. VAT each",
+            "vat_unit_cost_excl_vat": "600.00",
+            "reason": "below the VAT threshold",
+        }
+        assert seeded_client.patch(f"/fixed-assets/{asset_id}", json=both).status_code == 200
+        asset = seeded_client.get(f"/fixed-assets/{asset_id}").json()["asset"]
+        assert asset["bank_transaction_id"] == tx_id
+        assert asset["vat_unit_cost_excl_vat"] == "600.00"
+        # and back: unlink together with withdrawing the assessment
+        unlink = {
+            "bank_transaction_id": None,
+            "vat_capital_good_assessment": None,
+            "vat_unit_cost_excl_vat": None,
+            "reason": "bought as a batch",
+        }
+        assert seeded_client.patch(f"/fixed-assets/{asset_id}", json=unlink).status_code == 200
+        asset = seeded_client.get(f"/fixed-assets/{asset_id}").json()["asset"]
+        assert asset["bank_transaction_id"] is None
+        assert asset["vat_capital_good_assessment"] is None
+
 
 class TestFiledYearAllocationGuard:
     """BNB-filed-year guards: POST /match/manual and POST .../link-document."""

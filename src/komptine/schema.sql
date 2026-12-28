@@ -400,9 +400,15 @@ CREATE TABLE IF NOT EXISTS fixed_assets (
         -- '0' = none is recoverable, depreciate the GROSS (non-deductible VAT is
         -- part of the acquisition value, art. 3:13 KB WVV).
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-    vehicle_id TEXT REFERENCES vehicles(id)
+    vehicle_id TEXT REFERENCES vehicles(id),
         -- the registered vehicle this asset IS: its depreciation is capped at
         -- that vehicle's art. 66 CIR92 rate (BizTax 1205). NULL = not a car.
+    vat_capital_good_assessment TEXT,
+        -- reasoned statement that the asset is below the VAT capital-good threshold
+        -- (below EUR 1,000 excl. VAT per customary commercial unit): lets grid 81/82 stand on
+        -- its bank-linked documents. NULL = none, the default rule (grid 83) applies.
+    vat_unit_cost_excl_vat TEXT
+        -- the Decimal unit cost (excl. VAT) the assessment rests on; strictly below 1000.00.
 );
 CREATE INDEX IF NOT EXISTS idx_fixed_assets_acq ON fixed_assets(acquisition_date);
 CREATE INDEX IF NOT EXISTS idx_fixed_assets_doc ON fixed_assets(document_id);

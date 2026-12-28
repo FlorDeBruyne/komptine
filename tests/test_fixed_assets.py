@@ -1220,6 +1220,12 @@ def test_car_vat_capped_at_35pct(fa_vat_db):
 
     conn, bt_id = fa_vat_db
     add_account(conn, "241", "Matériel roulant", "asset")
+    # the purchase is booked to the car account, which is what the register must follow
+    conn.execute(
+        "UPDATE journal_entry_lines SET account_code = '241' WHERE account_code = '240' "
+        "AND entry_id IN (SELECT id FROM journal_entries WHERE bank_transaction_id = ?)",
+        (bt_id,),
+    )
     asset_id = add_asset(
         conn,
         label="Company car",
@@ -1606,6 +1612,19 @@ def test_split_booking_without_the_asset_account_nets_nothing(fa_vat_db, caplog)
     conn, _bt_id = fa_vat_db
     add_account(conn, "230", "Installations", "asset")
     bt_id = _book_partial_capitalisation(conn)
+    with pytest.raises(ValidationError, match="does not match"):
+        add_asset(
+            conn,
+            label="Registered elsewhere",
+            asset_account="230",
+            depreciation_account="6304",
+            accumulated_account="2490",
+            acquisition_date="2025-04-01",
+            acquisition_cost=Decimal("6050.00"),
+            useful_life_years=5,
+            bank_transaction_id=bt_id,
+        )
+    # A register row that predates the check still reads without netting: link it as legacy data.
     asset_id = add_asset(
         conn,
         label="Registered elsewhere",
@@ -1615,8 +1634,8 @@ def test_split_booking_without_the_asset_account_nets_nothing(fa_vat_db, caplog)
         acquisition_date="2025-04-01",
         acquisition_cost=Decimal("6050.00"),
         useful_life_years=5,
-        bank_transaction_id=bt_id,
     )
+    conn.execute("UPDATE fixed_assets SET bank_transaction_id = ? WHERE id = ?", (bt_id, asset_id))
 
     with caplog.at_level("WARNING", logger="komptine.fixed_assets"):
         asset = get_asset(conn, asset_id)
