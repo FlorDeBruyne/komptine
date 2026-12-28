@@ -6,7 +6,7 @@
 {# ── Page header ─────────────────────────────────────────── #}
 <div class="page-header">
   <div>
-    <div class="eyebrow">{{ _("Close", ctx="closing") }} · {{ _("Annual accounts") }}</div>
+    <div class="eyebrow">{{ _("Close", ctx="closing") }} · {{ _("Financial statements") if sole_proprietor else _("Annual accounts") }}</div>
     <h1>{{ _("Income statement by entity") }}</h1>
     <div class="subtitle">{{ company }} · {% if fy_start %}{{ _("{start} to {end}", start=fy_start, end=year ~ '-12-31') }}{% else %}{{ year }}-12-31{% endif %} · {{ _("net of VAT, sorted by impact") }}</div>
   </div>
@@ -33,7 +33,7 @@
     <div class="hero-strip-value is-bold {% if report.net_result >= zero %}text-ok{% else %}text-bad{% endif %}">
       {{ report.net_result | euros }}&nbsp;€
     </div>
-    <div class="hero-strip-sub">{{ _("After derived items & tax") }}</div>
+    <div class="hero-strip-sub">{{ _("Before personal income tax") if sole_proprietor else _("After derived items & tax") }}</div>
   </div>
 </div>
 
@@ -83,14 +83,14 @@
   </div>
   {% if report.derived_adjustment != zero %}
   <div style="margin-top:4px;display:flex;justify-content:space-between;align-items:baseline;padding:4px 0;color:var(--ink-2);font-size:13px">
-    <div>{{ _("Derived items without an entity (depreciation, FX, tax provision)") }}</div>
+    <div>{{ _("Derived items without an entity") if sole_proprietor else _("Derived items without an entity (depreciation, FX, tax provision)") }}</div>
     <div class="num" style="width:120px;text-align:right">{{ report.derived_adjustment | euros }}&nbsp;€</div>
   </div>
   {% endif %}
 
   <div class="income-final" style="margin-top:28px">
     <div>
-      <div class="eyebrow">9904 — {{ _("Net result for the period") }}</div>
+      <div class="eyebrow">{% if not sole_proprietor %}9904 — {% endif %}{{ _("Net result for the period") }}</div>
       <div style="font-family:var(--font-serif);font-size:16px;margin-top:2px;font-style:italic;color:var(--ink-2)">
         {{ _("Reconciles to the income statement") }}
       </div>

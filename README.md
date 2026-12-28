@@ -5,19 +5,26 @@
 > tient la comptabilité, prépare les déclarations TVA, les comptes annuels et l'impôt des sociétés,
 > et vous donne un lien vers vos comptes, sur votre ordinateur. Son code est lui aussi écrit par des
 > agents IA. komptine ne dépose rien : c'est vous ou votre comptable qui introduisez les
-> déclarations et déposez les comptes.
+> déclarations et déposez les comptes. En personne physique, le mode `PP` tient la comptabilité
+> sans calculer l'impôt des personnes physiques.
 >
 > **NL** — komptine is boekhoudsoftware voor Belgische vennootschappen (BV, NV). Niet u, maar een
 > AI-agent werkt ermee: u geeft hem uw rekeninguittreksels en facturen; hij voert de boekhouding,
 > bereidt de btw-aangifte, de jaarrekening en de vennootschapsbelasting voor en geeft u een link
 > naar uw boekhouding, op uw eigen computer. Ook de code van komptine wordt door AI-agents
 > geschreven. komptine dient niets in: u of uw boekhouder dient de aangiften in en legt de
-> jaarrekening neer.
+> jaarrekening neer. Voor een eenmanszaak houdt de modus `PP` de boekhouding bij zonder de
+> personenbelasting te berekenen.
 
 komptine keeps the books of a Belgian company (SRL/BV, SA/NV). An AI agent operates it, not you.
 You give the agent (Claude Code, for example) your bank statements and invoices, and answer one
 round of questions. The agent keeps the books with komptine, prepares the year's filings and gives
 you a link to your books, on your own computer. komptine's own code is written by AI agents too.
+
+**Sole proprietors** can use [books-only mode](docs/playbook/01-setup.md#sole-proprietors)
+with `--legal-form PP`. It keeps the ledger, bank and invoice matching, VAT checks and
+exports. It skips corporate tax and annual filings. Your accountant can use the books for
+personal income tax (IPP/PB), which komptine does not calculate.
 
 ![The dashboard's overview page: income, expenses and net result of the year, and each step of the year marked complete](https://raw.githubusercontent.com/Komptine/.github/main/pictures/overview.jpg)
 

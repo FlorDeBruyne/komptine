@@ -24,6 +24,7 @@ from html import escape as _html_escape
 from pathlib import Path
 
 from komptine.branding import display_name
+from komptine.company import require_corporate
 from komptine.db import Connection, sql_money_sum
 from komptine.exceptions import ValidationError
 from komptine.i18n import M_, join_messages
@@ -1474,6 +1475,7 @@ def save_filing_data(conn: Connection, year: int, section: str, data: dict) -> N
     from komptine.exceptions import KomptineError
     from komptine.year_close import check_bnb_not_filed
 
+    require_corporate(conn)
     if section == PNL_TURNOVER_DISCLOSURE_SECTION:
         raise KomptineError("pnl_disclosure has a dedicated writer — use save_pnl_disclosure")
     if section == DEBT_MATURITY_SECTION:
@@ -1499,6 +1501,7 @@ def delete_filing_data(conn: Connection, year: int, section: str) -> dict | None
     from komptine.exceptions import KomptineError
     from komptine.year_close import check_bnb_not_filed
 
+    require_corporate(conn)
     if section in (PNL_TURNOVER_DISCLOSURE_SECTION, DEBT_MATURITY_SECTION, NO_DEPOSIT_SECTION):
         raise KomptineError(f"{section} has a dedicated writer")
     check_bnb_not_filed(conn, year)
@@ -1542,6 +1545,7 @@ def save_pnl_disclosure(conn: Connection, year: int, disclose: bool) -> None:
     filed micro filing that disclosed turnover), never a change to any financial
     figure — so it must stay settable on a filed year, like ``save_enrolled_tax``.
     """
+    require_corporate(conn)
     conn.execute(
         "INSERT INTO bnb_filing_data (year, section_key, data, updated_at) "
         "VALUES (?, ?, ?, datetime('now')) "
@@ -1557,6 +1561,7 @@ def save_pnl_disclosure(conn: Connection, year: int, disclose: bool) -> None:
 
 def clear_pnl_disclosure(conn: Connection, year: int) -> None:
     """Remove the turnover-disclosure override for ``year`` (back to fold/default)."""
+    require_corporate(conn)
     conn.execute(
         "DELETE FROM bnb_filing_data WHERE year = ? AND section_key = ?",
         (year, PNL_TURNOVER_DISCLOSURE_SECTION),
@@ -2046,6 +2051,7 @@ def save_debt_maturity(
     """
     from komptine.audit import log_audit
 
+    require_corporate(conn)
     who = str(username).strip()
     if not who:
         raise ValueError("debt_maturity requires a username")
@@ -2114,6 +2120,7 @@ def clear_debt_maturity(conn: Connection, year: int, *, username: str, reason: s
     from komptine.audit import log_audit
     from komptine.exceptions import KomptineError
 
+    require_corporate(conn)
     who = str(username).strip()
     if not who:
         raise ValueError("clear_debt_maturity requires a username")
@@ -2262,6 +2269,7 @@ def save_no_deposit(
     from komptine.biztax import exercise_for_year
     from komptine.company import is_partnership
 
+    require_corporate(conn)
     who = str(username).strip()
     if not who:
         raise ValidationError("no_deposit requires a username")
@@ -2322,6 +2330,7 @@ def clear_no_deposit(conn: Connection, year: int, *, username: str, reason: str)
     from komptine.audit import log_audit
     from komptine.exceptions import KomptineError
 
+    require_corporate(conn)
     who = str(username).strip()
     if not who:
         raise ValidationError("clear_no_deposit requires a username")
@@ -2645,6 +2654,7 @@ def bnb_identification_status(
     ``legacy_apport`` (as ``compute_annual_accounts`` returns them) save
     recomputing them when the caller already has them.
     """
+    require_corporate(conn)
     if fy_start is None:
         fy_start = default_fy_start(conn, year)
     missing: list[str] = []
@@ -2804,6 +2814,7 @@ def ensure_prior_override(
     """
     from komptine.year_close import is_bnb_filed
 
+    require_corporate(conn)
     warnings: list[str] = []
     if fy_start is None:
         fy_start = default_fy_start(conn, year)
@@ -3652,6 +3663,7 @@ def compute_annual_accounts(
     """
     from komptine.reports import balance_sheet, journal_trial_balance, profit_and_loss
 
+    require_corporate(conn)
     if fy_start is None:
         fy_start = default_fy_start(conn, year)
     if fy_start is None:
@@ -4923,7 +4935,9 @@ def company_model(conn: Connection) -> str:
 
     ``company_info.legal_form`` (``kap`` by default);
     the exports read a missing or unknown value as ``kap``, so does this.
+    A sole proprietor has no CBSO model.
     """
+    require_corporate(conn)
     row = conn.execute("SELECT value FROM company_info WHERE key = 'legal_form'").fetchone()
     if row is not None and row["value"] in ("kap", "app"):
         return row["value"]
@@ -7934,6 +7948,7 @@ def filing_section_status(
     conn: Connection, year: int, schema: str = "micro"
 ) -> list[SectionStatus]:
     """Return status of each filing section for the given year."""
+    require_corporate(conn)
     filing_data = load_all_filing_data(conn, year)
 
     result = []

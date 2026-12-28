@@ -15,6 +15,7 @@ from decimal import Decimal
 
 from komptine.audit import log_audit
 from komptine.branding import display_name
+from komptine.company import require_corporate
 from komptine.db import Connection
 from komptine.exceptions import KomptineError, ValidationError
 
@@ -432,6 +433,7 @@ def publish_advice(conn: Connection, year: int, content: str, *, username: str) 
 
     Audited, with the earlier text, so nothing published is lost. The caller commits.
     """
+    require_corporate(conn)
     if not username.strip():
         raise ValidationError("publishing the tax advice needs a username (audited)")
     text = content.strip()

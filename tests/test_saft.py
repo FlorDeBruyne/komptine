@@ -8,9 +8,11 @@ from decimal import Decimal
 import pytest
 
 from komptine.accounts import add_account
+from komptine.company import set_company
 from komptine.exceptions import ValidationError
 from komptine.journal import JournalEntryLine, create_journal_entry
 from komptine.saft import SAFT_NS, write_saft_xml
+from tests.synthetic import valid_vat
 
 
 def _loc(tag: str) -> str:
@@ -154,6 +156,20 @@ def test_saft_basic_structure_and_header(saft_db, tmp_path):
     assert _find(company, "RegistrationNumber").text == "BE0123456789"
     assert _find(header, "SelectionStartDate").text == "2025-01-01"
     assert _find(header, "SelectionEndDate").text == "2025-12-31"
+
+
+@pytest.mark.parametrize("with_vat", [False, True])
+def test_sole_proprietor_registration_with_or_without_vat(db_conn, tmp_path, with_vat):
+    vat = valid_vat(7)
+    identity = {"name": "Exemple", "legal_form": "PP", "enterprise_number": vat[2:]}
+    if with_vat:
+        identity["vat_number"] = vat
+    set_company(db_conn, identity, username="tester")
+    out = tmp_path / "saft.xml"
+    result = write_saft_xml(db_conn, out, 2025)
+    company = _find(_find(ET.parse(out).getroot(), "Header"), "Company")
+    assert _find(company, "RegistrationNumber").text == (vat if with_vat else vat[2:])
+    assert not any("identification incomplete" in warning for warning in result.warnings)
 
 
 @pytest.mark.parametrize(("name", "shown"), [(None, "Komptine"), ("Exemple", "Exemple")])

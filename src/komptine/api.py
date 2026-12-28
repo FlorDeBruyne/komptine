@@ -27,6 +27,7 @@ from starlette.concurrency import run_in_threadpool
 
 from komptine import branding, i18n
 from komptine.branding import check_display_name, display_name, name_slug, session_cookie
+from komptine.company import is_sole_proprietor, require_corporate
 from komptine.db import (
     PoolExhaustedError,
     close_cached_connection,
@@ -956,6 +957,11 @@ def _check_company_vat() -> None:
                 "SELECT value FROM company_info WHERE KEY = 'vat_number'"
             ).fetchone()
             if vat_row is None:
+                if is_sole_proprietor(conn):
+                    logger.info(
+                        "Sole proprietor without a VAT number. Check invoice parties by name."
+                    )
+                    return
                 logger.warning(
                     "company_info 'vat_number' is not set — document parsing "
                     "cannot guard against own-VAT misattribution. "
@@ -1473,6 +1479,16 @@ def create_app() -> FastAPI:
     def _conn():
         return get_connection()
 
+    def _corporate_conn():
+        """Check applicability before any corporate read, change or external lookup."""
+        conn = _conn()
+        try:
+            require_corporate(conn)
+        except Exception:
+            conn.close()
+            raise
+        return conn
+
     def _parse_export_date(name: str, value: str):
         import datetime as _dt
 
@@ -1809,6 +1825,15 @@ def create_app() -> FastAPI:
             ),
             "openapi_url": f"{base}/openapi.json",
             "docs_url": f"{base}/docs",
+            "sole_proprietors": (
+                "When GET /company-info/legal_form returns pp, keep books only. Use account "
+                "109 for owner movements in the bundled chart. VAT follows the recorded regime. "
+                "GET /reports/pnl returns corporate_tax_applicable=false with no provision. "
+                "Skip the corporate workflows below. BNB, BizTax, tax advice, DNA and their "
+                "filing operations return 400. Vehicle records omit deductibility_pct. "
+                "Accounting close remains available. "
+                "Personal income tax is outside the books."
+            ),
             "workflow": [
                 {
                     "step": 1,
@@ -4396,7 +4421,7 @@ def create_app() -> FastAPI:
         """Filing status for a year (BNB + ISoc stages), or null if unfiled."""
         from komptine.year_close import get_filing_info
 
-        conn = _conn()
+        conn = _corporate_conn()
         try:
             return JSONResponse(
                 content={"year": year, "filing": get_filing_info(conn, year)},
@@ -4421,7 +4446,7 @@ def create_app() -> FastAPI:
         from komptine.auth import require_authenticated_user
         from komptine.year_close import mark_bnb_filed
 
-        conn = _conn()
+        conn = _corporate_conn()
         try:
             username = require_authenticated_user(request)
             return mark_bnb_filed(
@@ -4443,7 +4468,7 @@ def create_app() -> FastAPI:
         from komptine.auth import require_authenticated_user
         from komptine.year_close import withdraw_bnb_filing
 
-        conn = _conn()
+        conn = _corporate_conn()
         try:
             username = require_authenticated_user(request)
             return withdraw_bnb_filing(conn, body.year, withdrawn_by=username)
@@ -4485,7 +4510,7 @@ def create_app() -> FastAPI:
 
         if schema not in ("micro", "abridged"):
             raise HTTPException(400, "schema must be 'micro' or 'abridged'")
-        conn = _conn()
+        conn = _corporate_conn()
         try:
             row = conn.execute("SELECT value FROM company_info WHERE key = 'legal_form'").fetchone()
             legal_form = row["value"] if row and row["value"] in ("kap", "app") else "kap"
@@ -4513,7 +4538,7 @@ def create_app() -> FastAPI:
         """
         from komptine.bnb import debt_maturity_status, load_filing_data
 
-        conn = _conn()
+        conn = _corporate_conn()
         try:
             return debt_maturity_status(
                 conn, year, debts_note=load_filing_data(conn, year, "debts")
@@ -4544,7 +4569,7 @@ def create_app() -> FastAPI:
         from komptine.auth import require_authenticated_user
         from komptine.bnb import clear_debt_maturity, debt_maturity_status, save_debt_maturity
 
-        conn = _conn()
+        conn = _corporate_conn()
         try:
             username = require_authenticated_user(request)
             try:
@@ -4585,7 +4610,7 @@ def create_app() -> FastAPI:
         from komptine.auth import require_authenticated_user
         from komptine.year_close import mark_biztax_filed
 
-        conn = _conn()
+        conn = _corporate_conn()
         try:
             username = require_authenticated_user(request)
             return mark_biztax_filed(
@@ -4604,7 +4629,7 @@ def create_app() -> FastAPI:
         from komptine.auth import require_authenticated_user
         from komptine.year_close import withdraw_biztax_filing
 
-        conn = _conn()
+        conn = _corporate_conn()
         try:
             username = require_authenticated_user(request)
             return withdraw_biztax_filing(conn, body.year, withdrawn_by=username)
@@ -9266,7 +9291,7 @@ def create_app() -> FastAPI:
         from_date: str = Query(..., alias="from"),
         to_date: str = Query(..., alias="to"),
     ):
-        """Compute the Profit & Loss report for a date range."""
+        """PP profit and loss has corporate_tax_applicable=false and no tax provision."""
         from komptine.reports import profit_and_loss
 
         conn = _conn()
@@ -9366,7 +9391,7 @@ def create_app() -> FastAPI:
         """Compute the DNA (Dépenses Non Admises) income deductibility report."""
         from komptine.reports import dna_report
 
-        conn = _conn()
+        conn = _corporate_conn()
         try:
             report = dna_report(conn, year)
             return _dataclass_to_dict(report)
@@ -9416,7 +9441,7 @@ def create_app() -> FastAPI:
             load_all_biztax_filing_data,
         )
 
-        conn = _conn()
+        conn = _corporate_conn()
         try:
             exercise = exercise_for_year(conn, year)
             if exercise[-1] != year:
@@ -9444,7 +9469,7 @@ def create_app() -> FastAPI:
         """Load all manual biztax filing sections for a year."""
         from komptine.biztax import load_all_biztax_filing_data
 
-        conn = _conn()
+        conn = _corporate_conn()
         try:
             return load_all_biztax_filing_data(conn, year)
         finally:
@@ -9575,7 +9600,7 @@ def create_app() -> FastAPI:
                 return None
             return f"{section_data.get('applies')} ({section_data.get('basis')})"
 
-        conn = _conn()
+        conn = _corporate_conn()
         try:
             if section == SMALL_COMPANY_SECTION:
                 from komptine.auth import require_authenticated_user
@@ -9860,7 +9885,7 @@ def create_app() -> FastAPI:
         from komptine.biztax import exercise_for_year
         from komptine.biztax_fillsheet import compute_fill_sheet, linked_company_connection
 
-        conn = _conn()
+        conn = _corporate_conn()
         try:
             exercise = exercise_for_year(conn, year)
             if exercise[-1] != year:
@@ -9898,7 +9923,7 @@ def create_app() -> FastAPI:
         from komptine.tax_advice import NoBooksError, tax_facts
 
         _deny_advice_roles(request)
-        conn = _conn()
+        conn = _corporate_conn()
         try:
             exercise = exercise_for_year(conn, year)
             if exercise[-1] != year:
@@ -9934,7 +9959,7 @@ def create_app() -> FastAPI:
         from komptine.tax_advice import load_advice
 
         _deny_advice_roles(request)
-        conn = _conn()
+        conn = _corporate_conn()
         try:
             published = load_advice(conn, year)
         finally:
@@ -9958,7 +9983,7 @@ def create_app() -> FastAPI:
         if not isinstance(content, str):
             raise HTTPException(400, "the body carries the advice as 'content' (Markdown text)")
         username = require_authenticated_user(request)
-        conn = _conn()
+        conn = _corporate_conn()
         try:
             published = publish_advice(conn, year, content, username=username)
             conn.commit()
@@ -9974,7 +9999,8 @@ def create_app() -> FastAPI:
     def api_list_vehicles(include_inactive: bool = False, year: int | None = None):
         """List vehicles with optional deductibility for a fiscal year.
 
-        deductibility_pct is the NON-fuel rate. diesel/gasoline and self-charging
+        deductibility_pct is omitted for sole proprietors. For companies it is
+        the NON-fuel rate. diesel/gasoline and self-charging
         hybrid_diesel/hybrid_gasoline follow the fossil regime; electric is
         separate. plugin_hybrid_diesel/plugin_hybrid_gasoline are PHEVs: fossil
         fuel on 6140 has its own cap, other costs follow the order-date regime.
@@ -9984,10 +10010,11 @@ def create_app() -> FastAPI:
         conn = _conn()
         try:
             vehicles = list_vehicles(conn, include_inactive=include_inactive)
+            show_rate = year is not None and not is_sole_proprietor(conn)
             results = []
             for v in vehicles:
                 d = _dataclass_to_dict(v)
-                if year is not None:
+                if show_rate:
                     d["deductibility_pct"] = str(compute_vehicle_deductibility(v, year))
                 results.append(d)
             return results
@@ -10003,7 +10030,7 @@ def create_app() -> FastAPI:
         """
         from komptine.vehicles import compute_vehicle_dna
 
-        conn = _conn()
+        conn = _corporate_conn()
         try:
             return _dataclass_to_dict(compute_vehicle_dna(conn, year))
         finally:
@@ -10011,7 +10038,7 @@ def create_app() -> FastAPI:
 
     @app.get("/vehicles/{vehicle_id}", tags=["vehicles"])
     def api_get_vehicle(vehicle_id: str, year: int | None = None):
-        """Fetch a single vehicle with its expense account mappings."""
+        """Fetch a vehicle and its expense accounts. PP books omit deductibility_pct."""
         from komptine.vehicles import (
             compute_vehicle_deductibility,
             get_vehicle,
@@ -10025,7 +10052,7 @@ def create_app() -> FastAPI:
                 raise HTTPException(404, f"Vehicle {vehicle_id!r} not found")
             result = _dataclass_to_dict(v)
             result["expense_accounts"] = list_expense_accounts(conn, vehicle_id)
-            if year is not None:
+            if year is not None and not is_sole_proprietor(conn):
                 result["deductibility_pct"] = str(compute_vehicle_deductibility(v, year))
             return result
         finally:
@@ -11682,7 +11709,7 @@ def create_app() -> FastAPI:
 
         # All of the request or none of it: the writers share one transaction, committed
         # once, so a refusal by the last one leaves the first one's change unwritten too.
-        conn = _conn()
+        conn = _corporate_conn() if decisions else _conn()
         try:
             username = require_authenticated_user(request)
             try:

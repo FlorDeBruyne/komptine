@@ -12,6 +12,7 @@ from typing import Any
 
 from komptine.accounts import depreciable_asset_sql
 from komptine.branding import display_name
+from komptine.company import is_sole_proprietor
 from komptine.db import Connection, OperationalError, sql_money_sum
 from komptine.i18n import M_, join_messages
 
@@ -1315,6 +1316,8 @@ def _check_fa_note_ties_to_balance_sheet(
     )
     check = functools.partial(AuditCheck, name, severity="error", description=desc)
 
+    if is_sole_proprietor(conn):
+        return check(passed=True, details=M_("Not applicable"))
     if year is not None:
         from komptine.biztax import exercise_for_year
 
@@ -3300,6 +3303,8 @@ def _check_net_assets_alarm(conn: Connection, max_year: int | None = None) -> Au
     check = functools.partial(
         AuditCheck, name, severity="warning", description=desc, scope="global"
     )
+    if is_sole_proprietor(conn):
+        return check(passed=True, details=M_("Not applicable"))
     last = conn.execute(
         "SELECT MAX(SUBSTR(entry_date, 1, 4)) AS yr FROM journal_entries"
     ).fetchone()
@@ -3424,6 +3429,8 @@ def _check_debt_maturity_reassessed(conn: Connection, max_year: int | None = Non
     check = functools.partial(
         AuditCheck, name, severity="warning", description=desc, scope="global"
     )
+    if is_sole_proprietor(conn):
+        return check(passed=True, details=M_("Not applicable"))
     last = conn.execute(
         "SELECT MAX(SUBSTR(entry_date, 1, 4)) AS yr FROM journal_entries"
     ).fetchone()

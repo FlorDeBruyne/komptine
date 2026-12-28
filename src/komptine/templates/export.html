@@ -15,7 +15,9 @@
 <nav class="hub-tabs" role="tablist" aria-label="{{ _('Export sections') }}">
   <button type="button" class="hub-tab is-active" role="tab" data-tab-target="excel">{{ _("Excel & SAF-T") }}</button>
   <button type="button" class="hub-tab" role="tab" data-tab-target="belcotax">{{ _("Fee slips (281.50)") }}</button>
+  {% if not sole_proprietor %}
   <button type="button" class="hub-tab" role="tab" data-tab-target="bnb">{{ _("NBB Annual Accounts") }}</button>
+  {% endif %}
 </nav>
 
 <div class="page-body" style="max-width: 860px">
@@ -76,6 +78,7 @@
   </div>
   </div>{# /belcotax #}
 
+  {% if not sole_proprietor %}
   <div data-tab-panel="bnb" class="hidden">
   {# ── XBRL — BNB Annual Accounts ────────────────────────── #}
   {% set fy_start = request.query_params.get("fy_start", "") %}
@@ -1343,12 +1346,14 @@
   {% endif %}
   </div>{# /xbrl-section #}
 
-</div>
-</div>{# /bnb #}
+  </div>{# /bnb #}
+  {% endif %}
+</div>{# /page-body #}
 </div>{# /export-tabs-root #}
 
 <script>
 (function() {
+  {% if not sole_proprietor %}
   var KEY = '{{ name_slug() }}-filing-lang';
   var saved = localStorage.getItem(KEY) || 'fr';
   var section = document.getElementById('xbrl-section');
@@ -1528,6 +1533,7 @@
       });
     });
   }
+  {% endif %}
   window.initHubTabs('#export-tabs-root');
 })();
 </script>

@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 
 from komptine.accounts import is_contra_account
+from komptine.company import is_sole_proprietor
 from komptine.db import Connection, sql_money_sum
 from komptine.exceptions import KomptineError
 from komptine.i18n import M_, join_messages
@@ -88,6 +89,9 @@ class PnlReport:
     # the result carried forward. Empty for a BNB-filed exercise, whose 69/79
     # postings stay in the result it was deposited with.
     appropriation_rows: tuple = ()
+    # A sole proprietor has no corporate tax computation. Distinguish that
+    # from a company with no tax due or a slice containing no exercise end.
+    corporate_tax_applicable: bool = True
 
     @property
     def appropriation_net(self) -> Decimal:
@@ -1193,7 +1197,14 @@ def profit_and_loss(
 
     from komptine.biztax import fiscal_details_for_range
 
-    tax_details = fiscal_details_for_range(conn, from_date, to_date, _cache=_cache)
+    # Keep every ordinary adjustment and the row merge below for sole
+    # proprietors, but never ask BizTax to estimate a tax on their books.
+    corporate_tax_applicable = not is_sole_proprietor(conn)
+    tax_details = (
+        fiscal_details_for_range(conn, from_date, to_date, _cache=_cache)
+        if corporate_tax_applicable
+        else ()
+    )
     # ISoc + the art. 218 majoration for absent advance payments.
     # The majoration is part of the estimated tax debt, not a memo item: at the
     # balance-sheet date every VA deadline has passed, so it is certain and
@@ -1214,7 +1225,7 @@ def profit_and_loss(
     # here, on the accounts path, and NEVER in ``compute_fiscal_tax``: the
     # declared tax (Cadre VIII, the BizTax PDF, the XBRL) stays komptine's own
     # corrected computation.  No anchor rows ⇒ byte-identical behaviour.
-    anchors = _load_filed_provisions(conn)
+    anchors = _load_filed_provisions(conn) if tax_details else {}
     tax_provision = sum(
         (
             anchors[d.year].amount if d.year in anchors else d.total_with_majoration
@@ -1310,6 +1321,7 @@ def profit_and_loss(
         net_result=total_income - total_expenses,
         carried_losses=(tax_details[-1].opening_fiscal_losses if tax_details else Decimal("0")),
         tax_details=tax_details,
+        corporate_tax_applicable=corporate_tax_applicable,
         appropriation_rows=core.appropriation_rows,
     )
     _cache[(from_date, to_date)] = result

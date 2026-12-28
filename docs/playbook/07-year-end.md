@@ -4,6 +4,15 @@
 to export, the corporate tax computed, the slips prepared. Nothing is filed: the human or their
 accountant files.
 
+**Sole proprietor (PP).** Complete the accounting entries, reconcile the bank and owner
+account, check coverage, VAT and audit, and prepare the Excel and SAF-T exports.
+Record provisions with kind, label and amount only. Omit `tax`, `tax_basis`,
+`--opening-taxed` and `--opening-basis`. For write-downs omit `--tax` and `--tax-basis`.
+Skip corporate income tax, BNB, 275U, 275F and the CSA alarm bell. There is no derived
+670/450 provision. Continue to [handover](09-handover.md) without step 08.
+Personal income tax, social contributions and personal pension deductions are outside
+the calculation.
+
 ## Complete the year
 
 - **Invoices unpaid at 31 December** (komptine counts an invoice once it is linked to a payment or an
@@ -277,7 +286,7 @@ uv run compta <slug> export workbook --year <year> --output books-<year>.xlsx
 - `uv run compta <slug> year-end show --year <year>`: the stock and the provisions are answered,
   each with its basis; `year-end doubtful` has nothing left to decide. An answer you recorded
   without the human's own words is provisional: list it in the handover.
-- The ISoc fill sheet has no unresolved blocker.
+- For companies, the ISoc fill sheet has no unresolved blocker.
 - The year-end entries changed the books the review (step 06) was marked on: look at what they
   added and mark 06 again (`doctor` shows it as to do). The tax decisions alone leave it done.
 

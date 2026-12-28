@@ -130,24 +130,18 @@ def write_pnl_xlsx(pnl, output_path: Path) -> None:
         ws.cell(row=idx, column=2, value=r.account_label)
         _write_money(ws, idx, 3, r.amount)
 
-    summary_row = len(pnl.rows) + 3
+    summary = [("Total Income", pnl.total_income), ("Total Expenses", pnl.total_expenses)]
+    if pnl.corporate_tax_applicable:
+        summary.append(("Result Before Tax Provision", pnl.result_before_tax))
+        losses_used = sum((d.losses_consumed for d in pnl.tax_details), Decimal("0"))
+        if losses_used > Decimal("0"):
+            summary.append(("Fiscal Losses Applied", -losses_used))
+        summary.append(("Tax Provision (fiscal)", pnl.tax_provision))
+    summary.append(("Net Result", pnl.net_result))
     bold = Font(bold=True)
-    ws.cell(row=summary_row, column=2, value="Total Income").font = bold
-    _write_money(ws, summary_row, 3, pnl.total_income)
-    ws.cell(row=summary_row + 1, column=2, value="Total Expenses").font = bold
-    _write_money(ws, summary_row + 1, 3, pnl.total_expenses)
-    ws.cell(row=summary_row + 2, column=2, value="Result Before Tax Provision").font = bold
-    _write_money(ws, summary_row + 2, 3, pnl.result_before_tax)
-    offset = 3
-    losses_used = sum((d.losses_consumed for d in pnl.tax_details), Decimal("0"))
-    if losses_used > Decimal("0"):
-        ws.cell(row=summary_row + offset, column=2, value="Fiscal Losses Applied").font = bold
-        _write_money(ws, summary_row + offset, 3, -losses_used)
-        offset += 1
-    ws.cell(row=summary_row + offset, column=2, value="Tax Provision (fiscal)").font = bold
-    _write_money(ws, summary_row + offset, 3, pnl.tax_provision)
-    ws.cell(row=summary_row + offset + 1, column=2, value="Net Result").font = bold
-    _write_money(ws, summary_row + offset + 1, 3, pnl.net_result)
+    for row, (label, amount) in enumerate(summary, len(pnl.rows) + 3):
+        ws.cell(row=row, column=2, value=label).font = bold
+        _write_money(ws, row, 3, amount)
 
     _save_workbook(wb, output_path)
 
@@ -312,20 +306,15 @@ def write_workbook_xlsx(
 
     # ----- 3. P&L
     pnl = profit_and_loss(conn, from_date, to_date)
-    _add_sheet(
-        "P&L",
-        ["Account", "Label", "Amount"],
-        [[r.account_code, r.account_label, r.amount] for r in pnl.rows]
-        + [
-            ["", "TOTAL INCOME", pnl.total_income],
-            ["", "TOTAL EXPENSES", pnl.total_expenses],
-            ["", "RESULT BEFORE TAX PROVISION", pnl.result_before_tax],
-            ["", "TAX PROVISION", pnl.tax_provision],
-            ["", "NET RESULT", pnl.net_result],
-        ],
-        money_cols=[3],
-    )
-    counts["P&L"] = len(pnl.rows) + 5
+    pnl_rows = [[r.account_code, r.account_label, r.amount] for r in pnl.rows]
+    pnl_rows.append(["", "TOTAL INCOME", pnl.total_income])
+    pnl_rows.append(["", "TOTAL EXPENSES", pnl.total_expenses])
+    if pnl.corporate_tax_applicable:
+        pnl_rows.append(["", "RESULT BEFORE TAX PROVISION", pnl.result_before_tax])
+        pnl_rows.append(["", "TAX PROVISION", pnl.tax_provision])
+    pnl_rows.append(["", "NET RESULT", pnl.net_result])
+    _add_sheet("P&L", ["Account", "Label", "Amount"], pnl_rows, money_cols=[3])
+    counts["P&L"] = len(pnl_rows)
 
     # ----- 4. Balance sheet
     bs = filed_balance_sheet(conn, as_of)

@@ -96,7 +96,7 @@
         <th>{{ _("Label") }}</th>
         <th>{{ _("Asset acct") }}</th>
         <th>{{ _("Life") }}</th>
-        <th title="{{ _("Cadre VI investment-deduction category") }}">{{ _("Cat.") }}</th>
+        {% if not sole_proprietor %}<th title="{{ _("Cadre VI investment-deduction category") }}">{{ _("Cat.") }}</th>{% endif %}
         <th style="text-align:center">{{ _("Doc") }}</th>
         <th class="right">{{ _("Cost (gross)") }}</th>
         <th class="right">{{ _("Cost (net)") }}</th>
@@ -140,6 +140,7 @@
           <a href="/dashboard/ledger/{{ r.asset_account }}?year={{ year }}" style="color:var(--ink-2)">{{ r.asset_account }}</a>
         </td>
         <td class="cell-muted">{{ _("{n}y", n=r.life) }}</td>
+        {% if not sole_proprietor %}
         <td class="cell-muted" title="{{ _("Cadre VI investment-deduction category") }}">
           {%- if r.deduction_category == "none" -%}
           <span style="color:var(--ink-3)">{{ _("excl.") }}</span>
@@ -149,6 +150,7 @@
           <span style="color:var(--warn,#b58900)" title="{{ _("Unclassified — ordinary rate for the draft, category required to file the 275U") }}">&#8212;</span>
           {%- endif -%}
         </td>
+        {% endif %}
         <td style="text-align:center">{% if r.document_id %}&#x2713;{% endif %}</td>
         <td class="amount">{{ r.cost_gross | euros }}</td>
         <td class="amount{% if r.recoverable_vat %} cell-muted{% endif %}">{{ r.cost_net | euros }}</td>
@@ -168,13 +170,13 @@
       </tr>
       {% endfor %}
       {% if not rows %}
-      <tr><td colspan="13" style="text-align:center;color:var(--ink-3);padding:2rem">{{ _("No fixed assets registered yet.") }}</td></tr>
+      <tr><td colspan="{{ 12 if sole_proprietor else 13 }}" style="text-align:center;color:var(--ink-3);padding:2rem">{{ _("No fixed assets registered yet.") }}</td></tr>
       {% endif %}
     </tbody>
     {% if rows %}
     <tfoot>
       <tr class="total-row">
-        <td colspan="6"></td>
+        <td colspan="{{ 5 if sole_proprietor else 6 }}"></td>
         <td class="total-value">{{ total_cost_gross | euros }}</td>
         <td class="total-value">{{ total_cost_net | euros }}</td>
         <td></td>

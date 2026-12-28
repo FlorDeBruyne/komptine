@@ -17,10 +17,9 @@ The company's numbers and its legal form's model are what komptine's filings car
 an annual account or a VAT return is filed, or last year's comparatives were imported
 under them, they no longer change (:func:`set_company` names what was filed).
 
-The legal form is recorded as its model (``legal_form``: ``kap`` or ``app``), which every
-export reads, and, when the form itself is named (SRL, SComm…), as its code
-(``legal_form_code``, a member of ``bnb.LEGAL_FORMS``). :func:`is_partnership` is the
-one question the form-aware surfaces ask of it.
+The legal form records either a corporate model (``kap`` or ``app``) or ``pp`` for a sole
+proprietor's books. A named corporate form (SRL, SComm…) also records its code
+(``legal_form_code``, a member of ``bnb.LEGAL_FORMS``). A sole proprietor has no such code.
 """
 
 from __future__ import annotations
@@ -47,7 +46,10 @@ class Setting:
 
 SETTINGS: tuple[Setting, ...] = (
     Setting("name", "Registered name"),
-    Setting("legal_form", "Legal form: kap (SA/NV) or app (SRL/BV, SC/CV, SNC/VOF, SComm/CommV)"),
+    Setting(
+        "legal_form",
+        "Legal form: kap (SA/NV), app (SRL/BV, SC/CV, SNC/VOF, SComm/CommV), pp (sole proprietor)",
+    ),
     Setting("legal_form_code", "Legal form by name (--legal-form SRL, SComm…)"),
     Setting("vat_number", "VAT number"),
     Setting(
@@ -88,13 +90,23 @@ REMOVABLE = (
     "fiche_non_fee_accounts",
 )
 
-LEGAL_FORMS = ("kap", "app")
+LEGAL_FORMS = ("kap", "app", "pp")
+_SOLE_PROPRIETOR_NAMES = {
+    "pp",
+    "ei",
+    "personne physique",
+    "entreprise individuelle",
+    "eenmanszaak",
+    "sole-proprietor",
+    "sole proprietor",
+}
 #: Recorded with ``legal_form``, by the form's name: never set on its own.
 DERIVED = ("legal_form_code",)
 #: What a refused legal form is told, wherever it is typed.
 LEGAL_FORM_CHOICES = (
     "'kap' (with capital: SA/NV), 'app' (without capital: SRL/BV, SC/CV, SNC/VOF,"
-    " SComm/CommV), or the form's own name (SRL, BV, SA, NV, SC, CV, SNC, VOF, SComm, CommV)"
+    " SComm/CommV), the form's own name (SRL, BV, SA, NV, SC, CV, SNC, VOF, SComm, CommV)"
+    " or 'PP' (sole proprietor, books only)"
 )
 #: How a company files its VAT: periodic returns each quarter or each month, ``mixed``
 #: (partly exempt, with a pro-rata deduction), the small-business ``franchise`` (no
@@ -152,7 +164,7 @@ def belgian_identity(
 
 
 def legal_form_setting(value: str) -> tuple[str, str | None]:
-    """The model (``kap`` / ``app``) and, when the form itself is named, its code.
+    """The corporate model and optional code, or ``pp`` for books only.
 
     ``kap`` and ``app`` name the model alone. A form the annual accounts' models
     cover, by its own name (``bnb.LEGAL_FORMS``: SRL, BV, SA, SComm, CommV… or the
@@ -165,10 +177,31 @@ def legal_form_setting(value: str) -> tuple[str, str | None]:
     if text in LEGAL_FORMS:
         return text, None
     key = text.casefold()
+    if key in _SOLE_PROPRIETOR_NAMES:
+        return "pp", None
     for form in FORMS:
         if key in {name.casefold() for name in (form.code, form.fr, form.nl, *form.aliases)}:
             return form.model, form.code
     raise ValidationError(f"legal form {text!r}: give {LEGAL_FORM_CHOICES}")
+
+
+def is_sole_proprietor(conn: Connection) -> bool:
+    """Only an explicit PP opts out of corporate computations, including in old books."""
+    from komptine.db import OperationalError
+
+    try:
+        row = conn.execute("SELECT value FROM company_info WHERE key = 'legal_form'").fetchone()
+    except OperationalError:
+        return False
+    return row is not None and row["value"] == "pp"
+
+
+def require_corporate(conn: Connection) -> None:
+    """Refuse a corporate filing or calculation for a books-only workspace."""
+    if is_sole_proprietor(conn):
+        raise ValidationError(
+            "This operation does not apply to a sole proprietor (PP, books only)."
+        )
 
 
 def is_partnership(conn: Connection) -> bool:
@@ -378,7 +411,10 @@ def _check_identity_changes(
     numbers_before = enterprise_number_of(current)
     numbers_changed = numbers_before is not None and enterprise_number_of(after) != numbers_before
     vat_changed = "vat_number" in changed and changed["vat_number"][0] is not None
-    model_changed = "legal_form" in changed and changed["legal_form"][0] is not None
+    # A missing form historically computed corporate tax too. Even the first explicit
+    # PP selection would change the P&L and balance sheet of a closed year.
+    pp_changed = (current["legal_form"] == "pp") != (after["legal_form"] == "pp")
+    model_changed = pp_changed or ("legal_form" in changed and changed["legal_form"][0] is not None)
     if not (numbers_changed or vat_changed or model_changed):
         return
     filed = _filed_under_identity(conn)
@@ -393,6 +429,101 @@ def _check_identity_changes(
             filed,
             ("BNB-filed years", "BizTax-filed years", "comparatives imported for"),
         )
+    if pp_changed:
+        _check_sole_proprietor_change(conn, filed, entering=after["legal_form"] == "pp")
+
+
+def _check_sole_proprietor_change(
+    conn: Connection, filed: dict[str, list[str]], *, entering: bool
+) -> None:
+    """A form correction must preserve the owner's postings and past results."""
+    from datetime import date
+    from decimal import Decimal
+
+    from komptine.accounts import (
+        SOLE_PROPRIETOR_ACCOUNT,
+        _check_vat_decision_dependencies,
+        get_account,
+    )
+    from komptine.journal import expandable_line_entry_ids, expansion_document_shares
+
+    owner = get_account(conn, SOLE_PROPRIETOR_ACCOUNT)
+    if entering and owner and owner.account_type != "equity":
+        raise ValidationError(
+            f"PP needs {owner.code} for owner equity. "
+            f"Review the existing {owner.account_type} account first."
+        )
+    closed = conn.execute(
+        "SELECT year FROM year_snapshots WHERE superseded_at IS NULL ORDER BY year LIMIT 1"
+    ).fetchone()
+    if closed:
+        raise ValidationError(
+            f"Year {closed['year']} is closed. Switching to or from PP would change how "
+            "tax is calculated. Use a separate workspace for a different business."
+        )
+    filed_275f = conn.execute(
+        "SELECT year FROM form_275f_data WHERE section_key = 'filed' ORDER BY year LIMIT 1"
+    ).fetchone()
+    if filed_275f:
+        raise ValidationError(f"Year {filed_275f['year']} has a filed 275F. Cannot switch to PP.")
+    if owner:
+        # A write-off may already have consumed the old 411 balance, even
+        # when this workspace has never recorded a filed VAT return.
+        _check_vat_decision_dependencies(
+            conn, owner.code, date.min.isoformat(), Decimal(0 if entering else 1)
+        )
+    if entering and owner:
+        from komptine.vat import DEDUCTION_WINDOW_YEARS, load_company_vat_policy
+
+        policy = load_company_vat_policy(conn)
+        locked = _latest_locked_vat_date(conn) if filed["VAT returns filed"] else None
+        od_rows = conn.execute(
+            "SELECT e.vat_date AS day, w.expiry_year "
+            "FROM journal_entries j "
+            "JOIN journal_entry_lines l ON l.entry_id = j.id "
+            "JOIN entry_document_links e ON e.entry_id = j.id "
+            "JOIN documents d ON d.id = e.document_id AND d.is_void = 0 "
+            "LEFT JOIN vat_write_offs w "
+            "  ON w.expiry_year = CAST(substr(d.document_date, 1, 4) AS INT) + ? "
+            " AND (json_array_length(w.breakdown_json) = 0 OR EXISTS ("
+            "   SELECT 1 FROM json_each(w.breakdown_json) i "
+            "   WHERE json_extract(i.value, '$.document_id') = e.document_id)) "
+            "WHERE j.bank_transaction_id IS NULL AND j.journal_code <> 'OUV' "
+            "  AND l.account_code = ? "
+            "  AND (CAST(l.debit AS NUMERIC) <> 0 OR CAST(l.credit AS NUMERIC) <> 0) "
+            "  AND d.document_type IN ('purchase_invoice', 'credit_note_purchase_reversal') "
+            "  AND EXISTS ("
+            "    SELECT 1 FROM document_vat_lines v WHERE v.document_id = d.id "
+            "    AND (CAST(v.vat_amount AS NUMERIC) <> 0 "
+            "         OR v.vat_grid_code IN ('86', '87', '88')))",
+            (DEDUCTION_WINDOW_YEARS, owner.code),
+        ).fetchall()
+        for row in od_rows:
+            if row["expiry_year"] and policy.deductible_on(row["day"]):
+                raise ValidationError(
+                    f"Account {owner.code} affects the VAT write-off for {row['expiry_year']}. "
+                    "Delete the write-off first or choose a later date."
+                )
+            if locked and row["day"] <= locked:
+                _refuse_if_filed(
+                    f"the VAT treatment of {owner.code}", filed, ("VAT returns filed",)
+                )
+    if owner and filed["VAT returns filed"]:
+        # Only PP assigns a private-use rule to 109. Do not reprice a linked
+        # purchase on a filed return. Plain contributions and drawings have no invoice.
+        entries = expandable_line_entry_ids(conn, "account_code = ?", [owner.code])
+        dates = {}
+        shares = expansion_document_shares(conn, entries, recognition_dates=dates)
+        locked = _latest_locked_vat_date(conn)
+        if locked and any(
+            dates[key] <= locked and any(code == owner.code for _, code in parts)
+            for key, parts in shares.items()
+        ):
+            _refuse_if_filed(f"the VAT treatment of {owner.code}", filed, ("VAT returns filed",))
+    if not entering:
+        from komptine.year_end import require_corporate_answers
+
+        require_corporate_answers(conn)
 
 
 def _period_end_date(period_type: str, year: int, period: int) -> str:
@@ -745,7 +876,7 @@ def set_company(
         # The form's code follows the legal form: recorded when the form is named, kept
         # when only its own model is given again, removed when the model changes.
         model, code = legal_form_setting(changes["legal_form"])
-        if code is None and model == current["legal_form"]:
+        if code is None and model == current["legal_form"] and model != "pp":
             code = current["legal_form_code"]
         cleaned["legal_form_code"] = code
         _refuse_leaving_partnership(conn, current["legal_form_code"], code)
@@ -938,6 +1069,8 @@ def missing_for_exports(settings: dict[str, str | None]) -> dict[str, list[str]]
         ],
         "275F": ["address_street", "address_postal", "address_city"],
     }
+    if settings["legal_form"] == "pp":
+        del needs["275F"]
     missing = {export: [key for key in keys if not settings[key]] for export, keys in needs.items()}
     belcotax = missing["281.50 (Belcotax)"]
     if not (settings["contact_first"] or settings["contact_last"]):

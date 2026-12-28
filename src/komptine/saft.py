@@ -90,9 +90,9 @@ def _company_info(conn: Connection) -> dict[str, str]:
     }
 
 
-def _registration_number(vat: str) -> str:
-    """'BE0123.456.789' -> 'BE0123456789' (Exact-style: country prefix, no dots)."""
-    return (vat or "").replace(".", "").replace(" ", "")
+def _registration_number(value: str) -> str:
+    """Keep the country prefix when supplied and strip separators."""
+    return (value or "").replace(".", "").replace(" ", "")
 
 
 def _build_header(root: ET.Element, ci: dict[str, str], year: int, warnings: list[str]) -> None:
@@ -107,7 +107,12 @@ def _build_header(root: ET.Element, ci: dict[str, str], year: int, warnings: lis
     _sub(h, "SoftwareVersion", ci.get("software_version", software))
 
     company = _sub(h, "Company")
-    _sub(company, "RegistrationNumber", _registration_number(ci.get("vat_number", "")))
+    # Keep VAT identification where recorded. Without it, use the enterprise
+    # number as such, never adding a VAT prefix to an unregistered business.
+    registration = _registration_number(ci.get("vat_number") or ci.get("enterprise_number", ""))
+    if not ci.get("name") or not registration:
+        warnings.append("Header identification incomplete. Missing name or registration number.")
+    _sub(company, "RegistrationNumber", registration)
     _sub(company, "Name", ci.get("name", ""))
     addr = _sub(company, "Address")
     _sub(addr, "StreetName", ci.get("address_street", "n/a"))
@@ -448,10 +453,6 @@ def write_saft_xml(conn: Connection, output_path: str | Path, year: int) -> Saft
     output_path = Path(output_path)
     result = SaftResult()
     ci = _company_info(conn)
-    if not ci.get("name") or not ci.get("vat_number"):
-        result.warnings.append(
-            "company_info missing name/vat_number; Header identification incomplete"
-        )
 
     ET.register_namespace("", SAFT_NS)
     ET.register_namespace("xsi", XSI_NS)

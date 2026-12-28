@@ -8,6 +8,7 @@ import logging
 from dataclasses import fields
 from decimal import Decimal
 
+from komptine.company import require_corporate
 from komptine.db import Connection, sql_money_sum
 from komptine.exceptions import KomptineError, ValidationError, YearClosedError
 from komptine.i18n import M_, Message
@@ -740,6 +741,7 @@ def mark_bnb_filed(
     result says ``approved`` instead of ``filed``. Every guard keyed on stage 1
     then protects the year as it protects a deposited one.
     """
+    require_corporate(conn)
     approval = no_deposit_approval(conn, year)
     if approval is not None:
         return _mark_approved_without_deposit(
@@ -839,6 +841,7 @@ def mark_biztax_filed(
     decision and the year's identification stay open after stage 1, and a year
     that turns out to owe its deposit is not finished without it.
     """
+    require_corporate(conn)
     approval = no_deposit_approval(conn, year)
     if not is_bnb_filed(conn, year):
         if approval is not None:
@@ -890,6 +893,7 @@ def withdraw_bnb_filing(conn: Connection, year: int, withdrawn_by: str) -> dict:
     The ISoc return must be withdrawn first (filing order is BNB then BizTax, so
     withdrawal is the reverse). Removes the row entirely.
     """
+    require_corporate(conn)
     if not is_bnb_filed(conn, year):
         raise KomptineError(f"Year {year} BNB annual accounts are not filed")
     if is_biztax_filed(conn, year):
@@ -911,6 +915,7 @@ def withdraw_biztax_filing(conn: Connection, year: int, withdrawn_by: str) -> di
 
     Leaves the BNB filing in place; the row remains (BizTax fields cleared).
     """
+    require_corporate(conn)
     if not is_biztax_filed(conn, year):
         raise KomptineError(f"Year {year} ISoc return is not filed")
 
@@ -940,7 +945,8 @@ def check_bnb_not_filed(conn: Connection, year: int) -> None:
 
 
 def check_biztax_not_filed(conn: Connection, year: int) -> None:
-    """Raise if the ISoc return is filed (BizTax filing data locked)."""
+    """BizTax writers require an applicable ISoc return that has yet to be filed."""
+    require_corporate(conn)
     if is_biztax_filed(conn, year):
         raise KomptineError(
             f"Year {year} ISoc return is filed — withdraw the ISoc filing before modifying its data"

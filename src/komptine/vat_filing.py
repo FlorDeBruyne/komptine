@@ -874,8 +874,9 @@ def _bookings(
     entry–document link) is read through the apportionment every report uses
     (``journal.expansion_document_shares`` / ``journal.expansion_mixed_credit_shares``),
     and each line it reaches is deductible at its own account's rate
-    (``vat.resolve_vat_deductibility``). Only lines on a class 2 or 6 account count
-    (:data:`_PURCHASE_ACCOUNT_CLASSES`).
+    (``vat.resolve_vat_deductibility``). Only lines on a class 2 or 6 account say
+    what was bought. The private share of a sole proprietor's payment counts
+    towards the total weight, at zero deduction, without deciding its nature.
     """
     from komptine.journal import expansion_document_shares, expansion_mixed_credit_shares
     from komptine.vat import (
@@ -904,7 +905,7 @@ def _bookings(
     if not links:
         return {}, {}, set()
     policy = load_company_vat_policy(conn)
-    overrides = load_vat_deductibility_overrides(conn)
+    overrides = load_vat_deductibility_overrides(conn, policy=policy)
     entry_ids = {r["je_id"] for r in links}
     shares = expansion_document_shares(conn, entry_ids)
     if legacy_credit_notes:
@@ -931,7 +932,7 @@ def _bookings(
             weight = abs(Decimal(str(r["amount"]))) or Decimal("1")
             deductible = policy.deductible_on(r["document_date"])
             for share, account in parts_for_link:
-                if not _states_the_purchase(account):
+                if account != policy.owner_account and not _states_the_purchase(account):
                     continue
                 part = share * weight
                 rate = resolve_vat_deductibility(
@@ -941,6 +942,8 @@ def _bookings(
                     on_date=r["document_date"],
                 )
                 weights.setdefault(r["document_id"], []).append((part, rate))
+                if account == policy.owner_account:
+                    continue
                 per_doc = accounts.setdefault(r["document_id"], {})
                 per_doc[account] = per_doc.get(account, _ZERO) + part
         out: dict[str, _Booking] = {}
@@ -949,8 +952,10 @@ def _bookings(
             if total <= _ZERO:
                 continue
             rate = sum((w * rate for w, rate in parts), _ZERO) / total
-            by_account = accounts[doc_id]
-            main = max(by_account, key=lambda a: by_account[a])
+            # Even an entirely private payment has a known rate (zero).
+            # Omitting it would let the supplier's usual rule win instead.
+            by_account = accounts.get(doc_id, {})
+            main = max(by_account, key=by_account.__getitem__, default=None)
             out[doc_id] = _Booking(rate=rate, account=main)
         return out
 

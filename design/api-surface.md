@@ -8,6 +8,14 @@ the long form.
 endpoint change (esp. `additional_endpoints`, `agent_workflows`): the agents that call the API
 read it as the machine-readable workflow guide.
 
+**Sole proprietors.** A legal form of `pp` selects [books only](sole-proprietors.md).
+`GET /reports/pnl` returns `corporate_tax_applicable=false`, zero provision and no tax
+details. The vehicle register omits `deductibility_pct`. Corporate-only BNB, BizTax,
+DNA, tax advice and filing status or filing stage operations return 400, as do
+corporate deduction decisions in an asset patch. The dashboard hides those actions
+and returns 409 on a direct request. Accounting close, VAT and ordinary reports remain
+available. See `sole_proprietors` in `GET /guide`.
+
 Every API route (every route outside `/dashboard`, `/static` and FastAPI's own `/docs`, `/redoc`
 and `/openapi.json`) is written below as `METHOD /path`, with two shorthands: `GET/POST /rules`
 for several methods on one path, and `…/tail` for the last path written before it less its last

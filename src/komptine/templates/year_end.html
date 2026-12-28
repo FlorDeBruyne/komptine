@@ -7,12 +7,12 @@
   <div>
     <div class="eyebrow">{{ _("Close", ctx="closing") }} · {{ _("Year End") }}</div>
     <h1>{{ _("Year-end close") }}</h1>
-    <div class="subtitle">{{ company }} · {{ _("FY {year}", year=year) }} · {{ _("Close the year, record filings, and manage year-end adjustments.") }}</div>
+    <div class="subtitle">{{ company }} · {{ _("FY {year}", year=year) }} · {{ _("Close the year and manage year-end adjustments.") if sole_proprietor else _("Close the year, record filings, and manage year-end adjustments.") }}</div>
   </div>
 </div>
 
 <nav class="hub-tabs" role="tablist" aria-label="{{ _('Year-end sections') }}">
-  <button type="button" class="hub-tab is-active" role="tab" data-tab-target="close">{{ _("1. Close & filings") }}</button>
+  <button type="button" class="hub-tab is-active" role="tab" data-tab-target="close">{{ _("1. Close") if sole_proprietor else _("1. Close & filings") }}</button>
   <button type="button" class="hub-tab" role="tab" data-tab-target="accruals">
     {{ _("2. Year-end adjustments") }}
     {% if accruals %}<span class="tab-count">{{ accruals | length }}</span>{% endif %}
@@ -558,6 +558,7 @@
   {% endif %}
 </div>
 
+{% if not sole_proprietor %}
 {# ── Filing status — two sequential stages: BNB, then ISoc ───── #}
 {% set bnb = filing.bnb if filing else None %}
 {% set biztax = filing.biztax if filing else None %}
@@ -653,6 +654,7 @@
   {% endif %}
 </div>
 
+{% endif %}
 <div id="result-area"></div>
 </div>{# /close #}
 </div>{# /page-body #}
@@ -724,6 +726,7 @@ var T = {
   whyReopen: {{ _("Why reopen year {year}? (recorded in the audit trail)", year=year) | tojson }},
   reopenNoReason: {{ _("Reopen cancelled — a reason is required.") | tojson }},
   reopenFailed: {{ _("Reopen failed") | tojson }},
+{% if not sole_proprietor %}
 {% if no_deposit %}
   noDeposit: true,
   markBnb: {{ _("Record that the partners approved the annual accounts of {year}?", year=year) | tojson }},
@@ -749,6 +752,7 @@ var T = {
   withdrawBiztax: {{ _("Withdraw the ISoc filing for {year}?", year=year) | tojson }},
   withdrawBiztaxEffects: {{ _("This unlocks the BizTax filing data so it can be corrected and refiled.") | tojson }},
   withdrawBiztaxFailed: {{ _("Withdraw ISoc filing failed") | tojson }},
+{% endif %}
   integrityFailed: {{ _("Integrity check failed") | tojson }},
   waiverType: {{ _("Waiver type (e.g. accepted, timing, known):") | tojson }},
   waiverReason: {{ _("Reason for waiving this difference:") | tojson }},
@@ -1188,6 +1192,7 @@ async function reopenYear() {
   .catch(function() { hideLoading(); setButtonsDisabled(false); });
 }
 
+{% if not sole_proprietor %}
 function postFiling(url, body, errLabel) {
   setButtonsDisabled(true);
   showLoading();
@@ -1233,6 +1238,7 @@ function withdrawBiztax() {
   postFiling('/fiscal-periods/biztax/mark-unfiled', {year: {{ year }}}, T.withdrawBiztaxFailed);
 }
 
+{% endif %}
 function integrityCheck(snapshotId) {
   setButtonsDisabled(true);
   showLoading();

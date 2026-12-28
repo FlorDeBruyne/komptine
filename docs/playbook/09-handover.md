@@ -32,6 +32,10 @@ The year's page sets it.
 
 ## The final message (template, French)
 
+For PP, report the year's accounting result, owner movements, VAT where relevant
+and unresolved items. Omit the corporate tax estimate and advice paragraph. Say
+that personal income tax is for the owner or accountant to calculate.
+
 > Votre comptabilité <ANNÉE> est prête : **<lien>** (il vous connecte, une seule fois). Les
 > chiffres de <ANNÉE> : http://127.0.0.1:8000/dashboard/pnl?year=<ANNÉE> — choisissez une autre
 > année en haut à droite.

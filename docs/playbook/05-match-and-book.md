@@ -70,6 +70,27 @@ document and never will is marked with a written reason:
 `uv run compta <slug> bank set-doc-not-required <tx_id> --reason "…" --username agent` (`--clear`
 withdraws the mark).
 
+## Owner movements
+
+In PP books, use equity account `109` (*Compte de l'exploitant*) for the owner.
+For a contribution to the business bank account, debit bank and credit `109`. For
+a private withdrawal, debit `109` and credit bank. In both cases use
+`uv run compta <slug> bank book <tx_id> 109 --username agent`. Neither changes the result.
+Keep wholly private purchases out of the business invoice register. A linked invoice
+can still affect the purchase grids even when its deductible VAT is zero.
+
+For a mixed purchase paid from the business account, split the **gross** payment on
+the linked bank entry. Debit the business share to the expense and the private share
+to `109`. Record the evidence in `decisions.md`. For example, half business use on
+a €121 service (€21 VAT) gives two debits of €60.50 against the €121 bank credit.
+With fully deductible business use the reports show €50 expense, €10.50 recoverable
+VAT and €60.50 drawn by the owner. Never apply the same private percentage twice.
+
+If the invoice stays entirely on an expense account, use the dated decision below
+on a dedicated account. Move the gross private part to `109` in a separate OD
+(credit the expense, no second invoice link). The OD alone does not reduce VAT.
+Check the result and the VAT return against the supporting documents.
+
 ## Mixed-use purchases
 
 Use the company's documented share of use for taxable transactions (art. 45 §1 CTVA).

@@ -21,6 +21,7 @@ from fastapi.templating import Jinja2Templates
 
 from komptine import branding, i18n
 from komptine.branding import display_name, session_cookie, year_cookie
+from komptine.company import is_sole_proprietor
 from komptine.db import (
     Connection,
     OperationalError,
@@ -196,11 +197,19 @@ def _company_name(conn: Connection) -> str:
 
 
 def _legal_form(conn: Connection) -> str:
-    """Get the legal form from company_info: 'kap' (SA/NV) or 'app' (SRL/BV)."""
+    """BNB model for a company eligible for annual accounts."""
     row = conn.execute("SELECT value FROM company_info WHERE key = 'legal_form'").fetchone()
     if row and row["value"] in ("kap", "app"):
         return row["value"]
     return "kap"
+
+
+def _require_corporate(request: Request, conn: Connection) -> None:
+    """Reject direct links, downloads and form submissions before reading filing data."""
+    from fastapi import HTTPException
+
+    if is_sole_proprietor(conn):
+        raise HTTPException(409, _t(request, "This page is unavailable for sole proprietors."))
 
 
 def _base_context(
@@ -220,6 +229,7 @@ def _base_context(
 
     return {
         "company": _company_name(conn),
+        "sole_proprietor": is_sole_proprietor(conn),
         "year": year,
         "years": years,
         "active": active,
@@ -1653,8 +1663,9 @@ def dashboard_year_end(request: Request):
         year = ctx["year"]
         ctx["snapshot"] = get_snapshot_info(conn, year) if isinstance(year, int) else None
         ctx["snapshot_history"] = list_snapshots(conn, year) if isinstance(year, int) else []
-        ctx["filing"] = get_filing_info(conn, year) if isinstance(year, int) else None
-        ctx["no_deposit"] = no_deposit_approval(conn, year) if isinstance(year, int) else None
+        if not ctx["sole_proprietor"]:
+            ctx["filing"] = get_filing_info(conn, year) if isinstance(year, int) else None
+            ctx["no_deposit"] = no_deposit_approval(conn, year) if isinstance(year, int) else None
         ctx["accruals"] = list_accruals(conn, year) if isinstance(year, int) else []
         ctx["accrual_drift"] = accrual_drift_audit(conn, year) if isinstance(year, int) else []
         ctx["accounts"] = list_accounts(conn, active_only=True)
@@ -1710,6 +1721,7 @@ def dashboard_dna(request: Request):
 
     conn = _conn(request)
     try:
+        _require_corporate(request, conn)
         ctx = _base_context(conn, request, "biztax")
         year = ctx["year"]
         if isinstance(year, int):
@@ -1740,6 +1752,7 @@ def dashboard_biztax(request: Request):
 
     conn = _conn(request)
     try:
+        _require_corporate(request, conn)
         ctx = _base_context(conn, request, "biztax")
         year = ctx["year"]
         # The exercise is DERIVED from company_info.pnl_year_groups here, so
@@ -1807,6 +1820,7 @@ def dashboard_tax_advice(request: Request):
     _require_accounting_user(request)
     conn = _conn(request)
     try:
+        _require_corporate(request, conn)
         ctx = _base_context(conn, request, "tax-advice")
         year = ctx["year"]
         published = load_advice(conn, year) if isinstance(year, int) else None
@@ -1848,6 +1862,7 @@ def dashboard_biztax_pdf(request: Request):
         raise HTTPException(403, _t(request, "Superusers only."))
     conn = _conn(request)
     try:
+        _require_corporate(request, conn)
         year_param = request.query_params.get("year")
         if not year_param or not year_param.isdigit():
             raise HTTPException(
@@ -1899,6 +1914,7 @@ def dashboard_enrolled_tax(request: Request):
     conn = _conn(request)
     try:
         _require_accounting_user(request)
+        _require_corporate(request, conn)
         ctx = _base_context(conn, request, "enrolled-tax")
         year, years = ctx["year"], ctx["years"]
         # Inventory runs from the first fiscal exercise through the SELECTED
@@ -1968,6 +1984,7 @@ async def _save_enrolled_tax_form(request: Request) -> int:
     conn = _conn(request)
     try:
         _require_accounting_user(request)
+        _require_corporate(request, conn)
         form = await request.form()
         year = int(form["year"])
         username = require_authenticated_user(request)
@@ -2028,6 +2045,7 @@ async def dashboard_post_tax_write_off(request: Request):
     conn = _conn(request)
     try:
         _require_accounting_user(request)
+        _require_corporate(request, conn)
         form = await request.form()
         year = int(form["year"])
         username = require_authenticated_user(request)
@@ -2058,6 +2076,7 @@ async def dashboard_delete_tax_write_off(request: Request):
     conn = _conn(request)
     try:
         _require_accounting_user(request)
+        _require_corporate(request, conn)
         form = await request.form()
         year = int(form["year"])
         username = require_authenticated_user(request)
@@ -2094,6 +2113,7 @@ async def dashboard_save_loss_deduction(request: Request):
     conn = _conn(request)
     try:
         _require_accounting_user(request)
+        _require_corporate(request, conn)
         form = await request.form()
         year = int(form["year"])
         username = require_authenticated_user(request)
@@ -2156,6 +2176,7 @@ async def dashboard_save_va_majoration(request: Request):
     conn = _conn(request)
     try:
         _require_accounting_user(request)
+        _require_corporate(request, conn)
         form = await request.form()
         year = int(form["year"])
         username = require_authenticated_user(request)
@@ -2223,6 +2244,7 @@ async def dashboard_save_sme_rate(request: Request):
     conn = _conn(request)
     try:
         _require_accounting_user(request)
+        _require_corporate(request, conn)
         form = await request.form()
         year = int(form["year"])
         username = require_authenticated_user(request)
@@ -2284,6 +2306,7 @@ async def dashboard_save_biztax_filing(request: Request, section: str):
         )
     conn = _conn(request)
     try:
+        _require_corporate(request, conn)
         form = await request.form()
         year = int(form["year"])
         data = {k: v for k, v in form.items() if k != "year"}
@@ -2321,6 +2344,7 @@ def dashboard_biztax_fill_sheet(request: Request):
 
     conn = _conn(request)
     try:
+        _require_corporate(request, conn)
         ctx = _base_context(conn, request, "biztax-fill-sheet")
         year = ctx["year"]
         if not isinstance(year, int):
@@ -2378,11 +2402,11 @@ def dashboard_vehicles(request: Request):
                 "is_active": v.is_active,
                 "expense_accounts": list_expense_accounts(conn, v.id),
             }
-            if isinstance(year, int):
+            if isinstance(year, int) and not ctx["sole_proprietor"]:
                 d["deductibility_pct"] = compute_vehicle_deductibility(v, year)
             vehicle_data.append(d)
         ctx["vehicles"] = vehicle_data
-        if isinstance(year, int):
+        if isinstance(year, int) and not ctx["sole_proprietor"]:
             ctx["vehicle_dna"] = compute_vehicle_dna(conn, year)
         else:
             ctx["vehicle_dna"] = None
@@ -4983,6 +5007,7 @@ def dashboard_form_275f(request: Request):
     _require_accounting_user(request)
     conn = _conn(request)
     try:
+        _require_corporate(request, conn)
         from komptine.form275f import compute_275f
 
         ctx = _base_context(conn, request, "form-275f")
@@ -5009,6 +5034,7 @@ def dashboard_form_275f_export(request: Request):
     _require_accounting_user(request)
     conn = _conn(request)
     try:
+        _require_corporate(request, conn)
         year, years = _get_year(request, conn)
         if year == "all":
             year = _kept_year(conn)
@@ -5043,6 +5069,7 @@ def dashboard_form_275u(request: Request):
     _require_accounting_user(request)
     conn = _conn(request)
     try:
+        _require_corporate(request, conn)
         from komptine.biztax import exercise_for_year
         from komptine.form275f import company_275f_info
         from komptine.form275u import (
@@ -5090,6 +5117,7 @@ def dashboard_form_275u_export(request: Request):
     _require_accounting_user(request)
     conn = _conn(request)
     try:
+        _require_corporate(request, conn)
         year, years = _get_year(request, conn)
         if year == "all":
             year = _kept_year(conn)
@@ -5129,6 +5157,7 @@ def dashboard_form_275u_pdf(request: Request):
     _require_accounting_user(request)
     conn = _conn(request)
     try:
+        _require_corporate(request, conn)
         year, years = _get_year(request, conn)
         if year == "all":
             year = _kept_year(conn)
@@ -5178,6 +5207,7 @@ def dashboard_form_275f_pdf(request: Request):
     _require_accounting_user(request)
     conn = _conn(request)
     try:
+        _require_corporate(request, conn)
         year, years = _get_year(request, conn)
         if year == "all":
             year = _kept_year(conn)
@@ -6806,6 +6836,8 @@ def dashboard_export(request: Request):
     conn = _conn(request)
     try:
         ctx = _base_context(conn, request, "export")
+        if ctx["sole_proprietor"]:
+            return templates.TemplateResponse(request, "export.html", context=ctx)
 
         from komptine.bnb import (
             _get_sections_for_schema,
@@ -6940,6 +6972,7 @@ async def dashboard_save_filing_section(request: Request, section: str):
     _require_accounting_user(request)
     conn = _conn(request)
     try:
+        _require_corporate(request, conn)
         form = await request.form()
         year = int(form["year"])
         schema = form.get("schema", "micro")
@@ -7047,6 +7080,7 @@ async def dashboard_save_debt_maturity(request: Request):
     _require_accounting_user(request)
     conn = _conn(request)
     try:
+        _require_corporate(request, conn)
         form = await request.form()
         year = int(form["year"])
         username = require_authenticated_user(request)
@@ -7085,6 +7119,7 @@ async def dashboard_clear_debt_maturity(request: Request):
     _require_accounting_user(request)
     conn = _conn(request)
     try:
+        _require_corporate(request, conn)
         form = await request.form()
         year = int(form["year"])
         username = require_authenticated_user(request)
@@ -7121,6 +7156,7 @@ async def dashboard_import_prior_xbrl(request: Request):
     _require_accounting_user(request)
     conn = _conn(request)
     try:
+        _require_corporate(request, conn)
         form = await request.form()
         year = int(form["year"])
         username = require_authenticated_user(request)
@@ -7154,6 +7190,7 @@ async def dashboard_clear_prior_xbrl(request: Request):
     _require_accounting_user(request)
     conn = _conn(request)
     try:
+        _require_corporate(request, conn)
         form = await request.form()
         year = int(form["year"])
         try:
@@ -7180,6 +7217,7 @@ def dashboard_export_xbrl(request: Request):
     _require_accounting_user(request)
     conn = _conn(request)
     try:
+        _require_corporate(request, conn)
         ctx = _base_context(conn, request, "export")
         year = ctx["year"]
         if not isinstance(year, int):
@@ -7254,6 +7292,7 @@ def dashboard_export_ixbrl(request: Request):
 
     conn = _conn(request)
     try:
+        _require_corporate(request, conn)
         ctx = _base_context(conn, request, "export")
         year = ctx["year"]
         if not isinstance(year, int):

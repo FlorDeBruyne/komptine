@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 from pathlib import Path
 
+from komptine.accounts import SOLE_PROPRIETOR_ACCOUNT
 from komptine.db import Connection, IntegrityError, OperationalError, sql_money_sum
 from komptine.exceptions import KomptineError, ValidationError
 from komptine.i18n import M_
@@ -194,7 +195,6 @@ def compute_vat_return(
         )
     start_date, end_date = _get_period_dates(year, period, period_type)
 
-    overrides = load_vat_deductibility_overrides(conn)
     grids: dict[str, Decimal] = {g: Decimal("0") for g in ALL_GRIDS}
 
     # Exclude payroll entity bank TXs: their VAT is handled via the wage
@@ -281,6 +281,7 @@ def compute_vat_return(
     # exempt/franchise or non-VAT-registered periods) and, when deductible, the
     # account each document was booked to — per line for a split entry.
     policy = load_company_vat_policy(conn)
+    overrides = load_vat_deductibility_overrides(conn, policy=policy)
     rates = (
         {}
         if policy.never_deductible
@@ -583,7 +584,7 @@ def compute_vat_accrual_comparison(conn: Connection) -> VatBasisComparison:
     ).fetchall()
 
     policy = load_company_vat_policy(conn)
-    overrides = load_vat_deductibility_overrides(conn)
+    overrides = load_vat_deductibility_overrides(conn, policy=policy)
     # A payment may fall on the other side of a rate change from its invoice.
     # Share the allocation work between the two bases, then price each separately.
     from komptine.journal import expansion_document_shares
@@ -941,7 +942,7 @@ DNA_INCOME_DEDUCTIBILITY: dict[str, Decimal] = {
 
 @dataclass(frozen=True)
 class _VatRateSchedule:
-    """Newest decisions first. An undated legacy override predates all of them."""
+    """Newest decisions first. An empty schedule applies its baseline at every date."""
 
     baseline: Decimal | None
     changes: tuple[tuple[str, Decimal], ...]
@@ -951,12 +952,12 @@ VatOverrides = Mapping[str, Decimal | _VatRateSchedule]
 
 
 def has_dated_vat_decision(account_code: str, overrides: VatOverrides, on_date: str | None) -> bool:
-    """Whether an explicit dated decision covers this purchase."""
+    """Whether a dated decision or the proprietor's permanent private rule covers this purchase."""
     schedule = overrides.get(account_code)
     return (
         isinstance(schedule, _VatRateSchedule)
         and on_date is not None
-        and schedule.changes[-1][0] <= on_date
+        and (not schedule.changes or schedule.changes[-1][0] <= on_date)
     )
 
 
@@ -1159,6 +1160,7 @@ class VatDeductibilityPolicy:
     """
 
     periods: tuple[tuple[str | None, bool], ...]
+    owner_account: str | None = None
 
     @property
     def always_deductible(self) -> bool:
@@ -1211,12 +1213,13 @@ def load_company_vat_policy(conn: Connection) -> VatDeductibilityPolicy:
     try:
         rows = conn.execute(
             "SELECT key, value FROM company_info "
-            "WHERE key IN "
-            "('vat_regime', 'vat_number', 'enterprise_number', 'vat_deductibility_history')"
+            "WHERE key IN ('vat_regime', 'vat_number', 'enterprise_number', "
+            "'vat_deductibility_history', 'legal_form')"
         ).fetchall()
     except OperationalError:
         return VatDeductibilityPolicy(((None, True),))
     info = {r["key"]: (r["value"] or "").strip() for r in rows}
+    owner_account = SOLE_PROPRIETOR_ACCOUNT if info.get("legal_form") == "pp" else None
     raw_history = info.get("vat_deductibility_history")
     if raw_history:
         try:
@@ -1226,7 +1229,7 @@ def load_company_vat_policy(conn: Connection) -> VatDeductibilityPolicy:
                     (item["from"] if item.get("from") else None, bool(item["deductible"]))
                     for item in parsed
                 )
-                return VatDeductibilityPolicy(periods)
+                return VatDeductibilityPolicy(periods, owner_account)
         except (ValueError, KeyError, TypeError):
             pass
     current = deductible_for_identity(
@@ -1247,8 +1250,8 @@ def load_company_vat_policy(conn: Connection) -> VatDeductibilityPolicy:
                 pass
         if legacy_years:
             cutoff = f"{max(legacy_years) + 1}-01-01"
-            return VatDeductibilityPolicy(((None, True), (cutoff, False)))
-    return VatDeductibilityPolicy(((None, current),))
+            return VatDeductibilityPolicy(((None, True), (cutoff, False)), owner_account)
+    return VatDeductibilityPolicy(((None, current),), owner_account)
 
 
 def company_input_vat_deductible(conn: Connection, *, on_date: str | None = None) -> bool:
@@ -1301,9 +1304,11 @@ def resolve_vat_deductibility(
     return Decimal("1")
 
 
-def load_vat_deductibility_overrides(conn: Connection) -> VatOverrides:
+def load_vat_deductibility_overrides(
+    conn: Connection, *, policy: VatDeductibilityPolicy | None = None
+) -> VatOverrides:
     """Load the whole history once, including codes with only dated decisions."""
-    # One round trip even for a whole ledger. A NULL date denotes the old,
+    # One query for the entire history. A NULL date denotes the old,
     # timeless decision. Keep its scalar shape for accounts without a schedule.
     legacy = "SELECT account_code, rate, NULL AS effective_from FROM account_vat_deductibility"
     try:
@@ -1321,7 +1326,7 @@ def load_vat_deductibility_overrides(conn: Connection) -> VatOverrides:
         except OperationalError as missing:
             if "no such table" not in str(missing).lower():
                 raise
-            return {}
+            rows = []
     baseline: dict[str, Decimal] = {}
     changes: dict[str, list[tuple[str, Decimal]]] = {}
     for row in rows:
@@ -1334,6 +1339,13 @@ def load_vat_deductibility_overrides(conn: Connection) -> VatOverrides:
     overrides: dict[str, Decimal | _VatRateSchedule] = dict(baseline)
     for code, history in changes.items():
         overrides[code] = _VatRateSchedule(baseline.get(code), tuple(history))
+    if policy is None:
+        policy = load_company_vat_policy(conn)
+    if policy.owner_account is not None:
+        # A payment split to the owner's account leaves that share gross.
+        # Use the same schedule path for reverse charges and expired VAT:
+        # the private share never creates a 411 claim, on any date.
+        overrides[policy.owner_account] = _VatRateSchedule(Decimal("0"), ())
     return overrides
 
 
@@ -1498,7 +1510,6 @@ def vat_grid_detail(
 
     start_date, end_date = _get_period_dates(year, period, period_type)
 
-    overrides = load_vat_deductibility_overrides(conn)
     items: list[VatGridDetailItem] = []
 
     # Local import avoids a circular import (journal.py imports from vat.py).
@@ -1579,6 +1590,7 @@ def vat_grid_detail(
     ).fetchall()
 
     policy = load_company_vat_policy(conn)
+    overrides = load_vat_deductibility_overrides(conn, policy=policy)
     rates = {} if policy.never_deductible else document_deductibility_rates(conn, overrides)
     mixed_credit_rates, mixed_charge_rates = (
         ({}, {})

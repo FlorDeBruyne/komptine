@@ -7,7 +7,7 @@
 {# ── Page header ─────────────────────────────────────────── #}
 <div class="page-header">
   <div>
-    <div class="eyebrow">{{ _("Close", ctx="closing") }} · {{ _("Annual accounts") }}</div>
+    <div class="eyebrow">{{ _("Close", ctx="closing") }} · {{ _("Financial statements") if sole_proprietor else _("Annual accounts") }}</div>
     <h1>{{ _("Income statement") }}</h1>
     <div class="subtitle">{{ company }} · {% if fy_start %}{{ _("{start} to {end}", start=fy_start, end=year ~ '-12-31') }}{% else %}{{ year }}-12-31{% endif %}</div>
   </div>
@@ -34,7 +34,7 @@
     <div class="hero-strip-value is-bold {% if pnl.net_result >= zero %}text-ok{% else %}text-bad{% endif %}">
       {{ pnl.net_result | euros }}&nbsp;€
     </div>
-    <div class="hero-strip-sub">{{ _("After tax") }}</div>
+    <div class="hero-strip-sub">{{ _("Before personal income tax") if sole_proprietor else _("After tax") }}</div>
   </div>
 </div>
 
@@ -83,6 +83,7 @@
     </tbody>
   </table>
 
+  {% if not sole_proprietor %}
   {# ── Subtotal before the estimated tax provision ────────────
        Deliberately NOT labelled 9903: BNB rubric 9903 puts every 67x charge
        BELOW the pre-tax line, while this subtotal carries real 67x postings
@@ -184,13 +185,16 @@
   </div>
   {% endif %}
 
+  {% endif %}
   {# ── Final total — double rule (9904) ──────────────────── #}
   <div class="income-final" style="margin-top:28px">
     <div>
-      <div class="eyebrow">9904 — {{ _("Net result for the period") }}</div>
+      <div class="eyebrow">{% if not sole_proprietor %}9904 — {% endif %}{{ _("Net result for the period") }}</div>
+      {% if not sole_proprietor %}
       <div style="font-family:var(--font-serif);font-size:16px;margin-top:2px;font-style:italic;color:var(--ink-2)">
         {{ _("To be carried forward to retained earnings") }}
       </div>
+      {% endif %}
     </div>
     <div class="final-amount {% if pnl.net_result >= zero %}text-ok{% else %}text-bad{% endif %}">
       {{ pnl.net_result | euros }}&nbsp;€

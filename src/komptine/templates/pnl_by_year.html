@@ -15,7 +15,7 @@
 {# ── Page header ─────────────────────────────────────────── #}
 <div class="page-header">
   <div>
-    <div class="eyebrow">{{ _("Close", ctx="closing") }} · {{ _("Annual accounts") }}</div>
+    <div class="eyebrow">{{ _("Close", ctx="closing") }} · {{ _("Financial statements") if sole_proprietor else _("Annual accounts") }}</div>
     <h1>{{ _("Income statement · all years") }}</h1>
     <div class="subtitle">{{ company }} · {{ _("one column per fiscal year") }}</div>
   </div>
@@ -57,7 +57,7 @@
     <div class="hero-strip-value is-bold {% if matrix.total_net_result >= zero %}text-ok{% else %}text-bad{% endif %}">
       {{ matrix.total_net_result | euros }}&nbsp;€
     </div>
-    <div class="hero-strip-sub">{{ _("After tax, all years") }}</div>
+    <div class="hero-strip-sub">{{ _("Before personal income tax") if sole_proprietor else _("After tax, all years") }}</div>
   </div>
 </div>
 
@@ -170,6 +170,7 @@
     </tfoot>
   </table>
 
+  {% if not sole_proprietor %}
   {# ── Pre-tax subtotal (9903) ───────────────────────────── #}
   <table class="vat-grid" style="margin-top:20px;border-top:1px solid var(--rule)">
     <tbody>
@@ -205,10 +206,11 @@
     </tbody>
   </table>
 
+  {% endif %}
   {# ── Final total — double rule (9904) ──────────────────── #}
   <div class="income-final" style="margin-top:28px">
     <div style="flex:1">
-      <div class="eyebrow">9904 — {{ _("Net result for the period") }}</div>
+      <div class="eyebrow">{% if not sole_proprietor %}9904 — {% endif %}{{ _("Net result for the period") }}</div>
       <table class="vat-grid" style="margin-top:8px">
         <tbody>
           <tr>
